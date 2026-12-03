@@ -36,6 +36,9 @@ describe("SSRF-Safe URL Fetcher & Automatic Source Analyzer", () => {
       "https://[::ffff:169.254.169.254]/",
       "https://[fe80::1]/",
       "https://[fc00::1]/",
+      "https://intranet/",
+      "https://kubernetes/",
+      "https://redis:6379/",
     ];
 
     for (const badUrl of blockedUrls) {
@@ -128,6 +131,28 @@ describe("SSRF-Safe URL Fetcher & Automatic Source Analyzer", () => {
     }
     expect(cancelled).toBe(true);
     expect(pullCount).toBeLessThanOrEqual(3);
+
+    // Exact maxBytes boundary (128 = 2 * 64) must also cancel remaining upstream stream
+    let exactCancelled = false;
+    const exactBoundaryStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(64).fill(98)); // 64 bytes of 'b'
+      },
+      cancel() {
+        exactCancelled = true;
+      },
+    });
+    const exactFetch = vi.fn(
+      async () => new Response(exactBoundaryStream, { status: 200 }),
+    ) as unknown as typeof fetch;
+    const exactRes = await safeFetchText("https://public.example/exact", exactFetch, {
+      maxBytes: 128,
+    });
+    expect(exactRes.ok).toBe(true);
+    if (exactRes.ok) {
+      expect(exactRes.body.length).toBe(128);
+    }
+    expect(exactCancelled).toBe(true);
 
     // Timeout enforcement via AbortSignal.timeout
     const slowFetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
@@ -445,7 +470,7 @@ describe("SSRF-Safe URL Fetcher & Automatic Source Analyzer", () => {
                       "addressCountry": "Indonesia"
                     }
                   },
-                  "description": "<p>Build design systems and conduct user interviews.</p>"
+                  "description": "<p>Build design systems &amp; conduct user interviews.</p>"
                 }
               ]
             }
@@ -457,6 +482,22 @@ describe("SSRF-Safe URL Fetcher & Automatic Source Analyzer", () => {
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("escaped-and-entities")) {
+        return new Response(
+          `<!doctype html><html><head>
+            <script type="application/ld+json">
+              {
+                "@context": "https://schema.org",
+                "@type": "JobPosting",
+                "title": "UX Writer",
+                "hiringOrganization": { "name": "EntityCo" },
+                "description": "&lt;p&gt;Hello&lt;/p&gt; &#9999999; &#x110000; &lt;script&gt;alert(1)&lt;/script&gt;"
+              }
+            </script>
+          </head></html>`,
+          { status: 200, headers: { "Content-Type": "text/html" } },
+        );
+      }
       if (url.includes("og-only")) {
         return new Response(
           `<!doctype html><html><head>
@@ -481,7 +522,7 @@ describe("SSRF-Safe URL Fetcher & Automatic Source Analyzer", () => {
       title: "Product Designer (UI/UX)",
       company: "Acme Indonesia",
       location: "Jakarta, Indonesia",
-      description: "Build design systems and conduct user interviews.",
+      description: "Build design systems & conduct user interviews.",
       work_mode: "remote",
     });
     expect(result.sourceCandidate).toMatchObject({
@@ -518,6 +559,18 @@ describe("SSRF-Safe URL Fetcher & Automatic Source Analyzer", () => {
       work_mode: "hybrid",
     });
     expect(ogResult.sourceCandidate).toBeNull();
+
+    // Escaped HTML tags & out-of-range numeric entities must be handled safely without throwing
+    const escapedResult = await analyzeSubmittedJobUrl(
+      "https://careers.entity.id/escaped-and-entities",
+      db,
+      mockFetch,
+    );
+    expect(escapedResult.extractedJob).toMatchObject({
+      title: "UX Writer",
+      company: "EntityCo",
+      description: "Hello",
+    });
   });
 
   it("test_login_wall_or_social_url_returns_manual_only", async () => {
@@ -569,5 +622,31 @@ describe("SSRF-Safe URL Fetcher & Automatic Source Analyzer", () => {
     expect(resCf.extractedJob).toBeNull();
     expect(resCf.sourceCandidate).toBeNull();
     expect(resCf.parseBlockedReason).toBeTruthy();
+
+    // Shortener / public URL redirecting to social/login-walled domain must still be blocked
+    const redirectSocialFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://short.example/loker") {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: "https://www.linkedin.com/jobs/view/999" },
+        });
+      }
+      return new Response(
+        `<!doctype html><html><head><meta property="og:title" content="Job on LinkedIn" /></head></html>`,
+        { status: 200, headers: { "Content-Type": "text/html" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const resRedirectSocial = await analyzeSubmittedJobUrl(
+      "https://short.example/loker",
+      db,
+      redirectSocialFetch,
+    );
+    expect(resRedirectSocial.extractedJob).toBeNull();
+    expect(resRedirectSocial.sourceCandidate).toBeNull();
+    expect(resRedirectSocial.parseBlockedReason).toBe(
+      "Tautan media sosial/login-wall tidak dapat di-scrape otomatis.",
+    );
   });
 });

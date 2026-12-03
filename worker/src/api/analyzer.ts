@@ -235,12 +235,22 @@ export function validatePublicHttpsUrl(
     if (isBlockedIpv4Octets(ipv4[0], ipv4[1], ipv4[2], ipv4[3])) {
       return { ok: false, reason: "Alamat IPv4 privat/lokal/tercadang tidak diizinkan." };
     }
+    return { ok: true, url: parsed };
+  }
+
+  if (!host.includes(".")) {
+    return { ok: false, reason: "Hostname internal atau single-label tidak diizinkan." };
   }
 
   return { ok: true, url: parsed };
 }
 
 async function readStreamWithLimit(res: Response, maxBytes: number): Promise<string> {
+  if (maxBytes <= 0) {
+    await res.body?.cancel().catch(() => {});
+    return "";
+  }
+
   if (!res.body) {
     const text = await res.text();
     const encoded = new TextEncoder().encode(text);
@@ -251,16 +261,20 @@ async function readStreamWithLimit(res: Response, maxBytes: number): Promise<str
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let streamDone = false;
 
   try {
     while (total < maxBytes) {
       const { done, value } = await reader.read();
-      if (done || !value) break;
+      if (done) {
+        streamDone = true;
+        break;
+      }
+      if (!value) continue;
 
       if (total + value.byteLength > maxBytes) {
         chunks.push(value.subarray(0, maxBytes - total));
         total = maxBytes;
-        await reader.cancel().catch(() => {});
         break;
       }
 
@@ -268,6 +282,9 @@ async function readStreamWithLimit(res: Response, maxBytes: number): Promise<str
       total += value.byteLength;
     }
   } finally {
+    if (!streamDone) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 
@@ -364,6 +381,16 @@ export async function safeFetchText(
   }
 }
 
+const SOCIAL_BLOCKED_REASON = "Tautan media sosial/login-wall tidak dapat di-scrape otomatis.";
+
+function socialBlockedResult(): UrlAnalysisResult {
+  return {
+    extractedJob: null,
+    sourceCandidate: null,
+    parseBlockedReason: SOCIAL_BLOCKED_REASON,
+  };
+}
+
 function isSocialOrLoginWalledHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.+$/, "");
   return SOCIAL_LOGIN_WALLED_DOMAINS.some(
@@ -371,33 +398,35 @@ function isSocialOrLoginWalledHost(hostname: string): boolean {
   );
 }
 
+function safeCodePoint(code: number): string {
+  return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+    ? String.fromCodePoint(code)
+    : "";
+}
+
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&#x27;/gi, "'")
-    .replace(/&#(\d+);/g, (_m, dec) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    });
+    .replace(/&#(\d+);/g, (_m, dec) => safeCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => safeCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&amp;/gi, "&");
 }
 
 function stripHtml(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  const cleaned = decodeHtmlEntities(
-    raw
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6])\b[^>]*>/gi, " ")
-      .replace(/<[^>]+>/g, " "),
-  )
+  const withoutRawBlocks = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const decoded = decodeHtmlEntities(withoutRawBlocks);
+  const cleaned = decoded
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6])\b[^>]*>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -1018,6 +1047,11 @@ async function analyzeHtmlPage(
   db: D1Database,
   options: { includeJsonLdCandidate: boolean },
 ): Promise<UrlAnalysisResult> {
+  const finalUrlObj = new URL(fetchRes.finalUrl);
+  if (isSocialOrLoginWalledHost(finalUrlObj.hostname)) {
+    return socialBlockedResult();
+  }
+
   if (fetchRes.status === 401 || fetchRes.status === 403 || fetchRes.status === 429) {
     return {
       extractedJob: null,
@@ -1102,11 +1136,7 @@ export async function analyzeSubmittedJobUrl(
 
   const url = urlCheck.url;
   if (isSocialOrLoginWalledHost(url.hostname)) {
-    return {
-      extractedJob: null,
-      sourceCandidate: null,
-      parseBlockedReason: "Tautan media sosial/login-wall tidak dapat di-scrape otomatis.",
-    };
+    return socialBlockedResult();
   }
 
   const atsTarget = detectAtsTarget(url);
@@ -1121,6 +1151,9 @@ export async function analyzeSubmittedJobUrl(
           sourceCandidate: null,
           parseBlockedReason: fetchRes.reason,
         };
+      }
+      if (isSocialOrLoginWalledHost(new URL(fetchRes.finalUrl).hostname)) {
+        return socialBlockedResult();
       }
       if (fetchRes.status === 401 || fetchRes.status === 403 || fetchRes.status === 429) {
         return {
