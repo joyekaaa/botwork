@@ -1,0 +1,41 @@
+name: Daily Job Discovery
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Backup 02:10 UTC Mon-Fri (09:10 WIB) in case Worker cron dispatch is delayed or missed
+    - cron: '10 2 * * 1-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-discovery
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: scraper/requirements.txt
+
+      - name: Install scraper dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r scraper/requirements.txt
+
+      - name: Run cloud job discovery
+        working-directory: scraper
+        env:
+          WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}
+          INTERNAL_API_TOKEN: ${{ secrets.INTERNAL_API_TOKEN }}
+        run: python -m src.cli --mode cloud
