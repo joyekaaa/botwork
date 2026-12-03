@@ -384,6 +384,7 @@ function parseSeedBody(raw: unknown): { roles: SeedRoleInput[]; sources: SeedSou
 function parseIngestBody(raw: unknown): {
   runDate: string;
   runMode: "cloud" | "local_catchup";
+  force: boolean;
   jobs: IngestJobInput[];
   sourceLogs: IngestSourceLogInput[];
 } {
@@ -493,7 +494,7 @@ function parseIngestBody(raw: unknown): {
     };
   });
 
-  return { runDate: raw.run_date, runMode: raw.run_mode, jobs, sourceLogs };
+  return { runDate: raw.run_date, runMode: raw.run_mode, force: raw.force === true, jobs, sourceLogs };
 }
 
 function makeSeenKeys(job: Pick<IngestJobInput, "role_slug" | "normalized_url" | "fingerprint">): {
@@ -712,9 +713,27 @@ function buildSourceLogStatement(
     );
 }
 
-async function handleGetSources(db: D1Database): Promise<Response> {
-  const { roles, sources, seen_hashes } = await loadActiveSnapshot(db);
-  return jsonResponse({ roles, sources, seen_hashes });
+async function handleGetSources(req: Request, db: D1Database): Promise<Response> {
+  const url = new URL(req.url);
+  const rawDate = url.searchParams.get("date");
+  const runDate = rawDate === null ? todayWibIso() : rawDate;
+  if (!isValidIsoDate(runDate)) {
+    return jsonResponse({ error: "Invalid date parameter; expected YYYY-MM-DD" }, 400);
+  }
+
+  const cloudDoneStmt = db
+    .prepare("SELECT 1 AS completed FROM daily_runs WHERE run_date = ? AND run_mode = 'cloud' LIMIT 1")
+    .bind(runDate);
+  const { roles, sources, seen_hashes, extraResults } = await loadActiveSnapshot(db, [cloudDoneStmt]);
+  const cloudRunCompletedToday = (extraResults[0]?.results.length ?? 0) > 0;
+
+  return jsonResponse({
+    run_date: runDate,
+    cloud_run_completed_today: cloudRunCompletedToday,
+    roles,
+    sources,
+    seen_hashes,
+  });
 }
 
 async function handleSeed(req: Request, db: D1Database): Promise<Response> {
@@ -838,7 +857,24 @@ async function handleIngest(
     return jsonResponse({ error: (err as Error).message }, 400);
   }
 
-  const { runDate, runMode, jobs, sourceLogs } = parsed;
+  const { runDate, runMode, force, jobs, sourceLogs } = parsed;
+  if (runMode === "cloud" && !force) {
+    const existingCloudRun = await env.DB.prepare(
+      "SELECT 1 AS completed FROM daily_runs WHERE run_date = ? AND run_mode = 'cloud' LIMIT 1",
+    )
+      .bind(runDate)
+      .first();
+    if (existingCloudRun) {
+      return jsonResponse({
+        inserted_jobs: 0,
+        dedup_skipped: 0,
+        announced_guilds: 0,
+        skipped: true,
+        reason: "already_completed_today",
+      });
+    }
+  }
+
   const now = nowUtcIso();
 
   const existing = await loadExistingDedupState(env.DB, jobs);
@@ -1014,7 +1050,7 @@ export async function handleInternalRequest(
     if (req.method !== "GET") {
       return jsonResponse({ error: "Method not allowed" }, 405, { Allow: "GET" });
     }
-    return handleGetSources(env.DB);
+    return handleGetSources(req, env.DB);
   }
 
   if (pathname === "/api/internal/seed") {

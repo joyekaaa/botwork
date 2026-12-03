@@ -164,6 +164,18 @@ _FX_NON_SALARY_FOLLOW_RE = re.compile(
     r"^\s*(?:funding|raised|seed|series\s+[a-z]|valuation|revenue|arr|mrr|gmv|grant|users?|customers?)\b",
     re.IGNORECASE,
 )
+_FX_PERK_CONTEXT_RE = re.compile(
+    r"\b(?:stipends?|budgets?|allowances?|reimbursements?|equipment|home\s+office|"
+    r"learning|wellness|bonus(?:es)?|credits?|perks?|hardware|co-?working|"
+    r"relocation|referral|sign[- ]?on|signing)\b",
+    re.IGNORECASE,
+)
+_FX_SALARY_CONTEXT_RE = re.compile(
+    r"\b(?:salary|compensation|pay|base|ote|rate|remuneration|gaji|range)\b",
+    re.IGNORECASE,
+)
+_FX_BOUNDARY_RE = re.compile(r"[\r\n;]|(?<!\d)\.(?:\s|$)")
+_FX_CURRENCY_SPLIT_RE = re.compile(r"\$|€|£|\b(?:usd|sgd|eur|gbp|aud|myr)\b", re.IGNORECASE)
 
 _REQ_HEADER_NAMES = (
     r"(?:minimum|basic|preferred|key|job|role|required)?\s*"
@@ -505,6 +517,12 @@ def parse_salary(job: RawJob, rates: dict[str, int] | None = None) -> tuple[int 
     for m in _FX_RE.finditer(text):
         if _FX_NON_SALARY_FOLLOW_RE.search(text[m.end() : m.end() + 24]):
             continue
+        raw_before = text[max(0, m.start() - 50) : m.start()]
+        raw_after = text[m.end() : min(len(text), m.end() + 60)]
+        before_ctx = _FX_BOUNDARY_RE.split(raw_before)[-1]
+        after_ctx = _FX_CURRENCY_SPLIT_RE.split(_FX_BOUNDARY_RE.split(raw_after)[0])[0]
+        if _FX_PERK_CONTEXT_RE.search(f"{before_ctx} {after_ctx}"):
+            continue
         sym, n1, k1, n2, k2, iv = m.groups()
         sym_u = sym.strip().upper()
         curr = (
@@ -525,6 +543,10 @@ def parse_salary(job: RawJob, rates: dict[str, int] | None = None) -> tuple[int 
             else _normalize_number(n1, k1 or eff_k, allow_small=allow_small)
         )
         if val is not None:
+            if not iv and val < 20_000:
+                header_ctx = raw_before if re.search(r":\s*[\r\n]+\s*$", raw_before) else before_ctx
+                if not _FX_SALARY_CONTEXT_RE.search(f"{header_ctx} {after_ctx}"):
+                    continue
             if not iv and val >= 20_000:
                 iv = "yearly"
             monthly_idr = int(round(_to_monthly(val, iv) * rate))

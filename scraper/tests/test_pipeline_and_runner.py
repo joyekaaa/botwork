@@ -325,6 +325,7 @@ def test_cli_mode_cloud_fetches_sources_enriches_caps_and_posts_ingest(monkeypat
     ingest_body = worker_requests[1][2]
     assert ingest_body["run_date"] == "2026-12-03"
     assert ingest_body["run_mode"] == "cloud"
+    assert "force" not in ingest_body
 
     ux_jobs = [j for j in ingest_body["jobs"] if j["role_slug"] == "ui-ux-design"]
     ba_jobs = [j for j in ingest_body["jobs"] if j["role_slug"] == "business-analyst"]
@@ -341,6 +342,65 @@ def test_cli_mode_cloud_fetches_sources_enriches_caps_and_posts_ingest(monkeypat
     assert logs_by_key[("ui-ux-design", "glints")]["status"] == "blocked"
     assert logs_by_key[("ui-ux-design", "glints")]["needs_local_catchup"] == 1
     assert logs_by_key[("business-analyst", "glints")]["needs_local_catchup"] == 1
+
+
+def test_run_cloud_daily_lock_noop_and_force_override(monkeypatch):
+    from src import cli, sources
+    from src.client import WorkerClient
+
+    worker_requests: list[tuple[str, str, str, dict | None]] = []
+    run_sources_calls: list[int] = []
+
+    def fake_run_sources(sources_list, role_configs, **kwargs):
+        run_sources_calls.append(len(sources_list))
+        return [], []
+
+    monkeypatch.setattr(sources, "run_sources", fake_run_sources)
+
+    def worker_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        worker_requests.append((request.method, request.url.path, request.url.query.decode(), body))
+        if request.url.path == "/api/internal/sources":
+            return httpx.Response(
+                200,
+                json={
+                    "run_date": request.url.params.get("date") or "2026-12-03",
+                    "cloud_run_completed_today": True,
+                    "roles": _sample_roles_api(),
+                    "sources": _sample_sources_api(),
+                    "seen_hashes": [],
+                },
+            )
+        if request.url.path == "/api/internal/ingest":
+            return httpx.Response(200, json={"inserted_jobs": 0, "dedup_skipped": 0, "announced_guilds": 0})
+        return httpx.Response(404)
+
+    worker_http = httpx.Client(transport=httpx.MockTransport(worker_handler))
+    monkeypatch.setenv("WORKER_BASE_URL", "https://worker.example")
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "tok")
+    monkeypatch.setattr(cli, "WorkerClient", lambda base_url, token: WorkerClient(base_url, token, client=worker_http))
+
+    # 1. Without --force: exits as noop without calling run_sources or /api/internal/ingest
+    with WorkerClient("https://worker.example", "tok", client=worker_http) as wc:
+        noop_res = cli.run_cloud(wc, run_date=date(2026, 12, 3))
+    assert noop_res == {
+        "status": "noop",
+        "reason": "already_completed_today",
+        "run_date": "2026-12-03",
+    }
+    assert run_sources_calls == []
+    assert worker_requests == [("GET", "/api/internal/sources", "date=2026-12-03", None)]
+
+    # Also verify via CLI main without --force
+    assert cli.main(["--mode", "cloud", "--date", "2026-12-03"]) == 0
+    assert run_sources_calls == []
+
+    # 2. With --force: bypasses lock, runs sources, and forwards force=True to /api/internal/ingest
+    assert cli.main(["--mode", "cloud", "--date", "2026-12-03", "--force"]) == 0
+    assert len(run_sources_calls) == 1
+    ingest_calls = [r for r in worker_requests if r[1] == "/api/internal/ingest"]
+    assert len(ingest_calls) == 1
+    assert ingest_calls[0][3]["force"] is True
 
 
 def test_should_run_catchup_wib_schedule_rules():
@@ -594,6 +654,14 @@ def test_cli_missing_credentials_returns_nonzero_and_dotenv_fallback(tmp_path, m
     base_url, token = cli.resolve_worker_credentials()
     assert base_url == "https://from-dotenv.workers.dev"
     assert token == "dotenv-secret"
+
+    # Also support Windows UTF-8 BOM .env files cleanly
+    (tmp_path / ".env").write_bytes(
+        b"\xef\xbb\xbfWORKER_BASE_URL=https://bom-dotenv.workers.dev\nINTERNAL_API_TOKEN=bom-secret\n"
+    )
+    bom_url, bom_token = cli.resolve_worker_credentials()
+    assert bom_url == "https://bom-dotenv.workers.dev"
+    assert bom_token == "bom-secret"
 
 
 def test_task9_assets_and_security_hygiene():

@@ -193,6 +193,7 @@ const TRACKING_QUERY_PARAMS = new Set([
   "mc_eid",
   "ref",
   "source",
+  "trk",
 ]);
 
 export function nowUtcIso(): string {

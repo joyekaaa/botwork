@@ -72,9 +72,10 @@ class WorkerClient:
         data = resp.json()
         return data if isinstance(data, dict) else {}
 
-    def get_sources(self) -> dict[str, Any]:
+    def get_sources(self, run_date: str | None = None) -> dict[str, Any]:
         """Fetch active roles, active sources, and seen fingerprint hashes."""
-        return self._request_json("GET", "/api/internal/sources")
+        params = {"date": run_date} if run_date else None
+        return self._request_json("GET", "/api/internal/sources", params=params)
 
     def post_seed(
         self,
@@ -94,16 +95,19 @@ class WorkerClient:
         run_mode: str,
         jobs: list[Any],
         source_logs: list[Any],
+        force: bool = False,
     ) -> dict[str, Any]:
         """Submit enriched jobs and per-(role, source) audit logs to Worker D1."""
         if run_mode not in _VALID_RUN_MODES:
             raise ValueError(f"Invalid run_mode {run_mode!r}; expected 'cloud' or 'local_catchup'")
-        payload = {
+        payload: dict[str, Any] = {
             "run_date": run_date,
             "run_mode": run_mode,
             "jobs": [_serialize_item(item) for item in jobs],
             "source_logs": [_serialize_item(item) for item in source_logs],
         }
+        if force:
+            payload["force"] = True
         return self._request_json("POST", "/api/internal/ingest", json_body=payload)
 
     def get_pending_catchup(self, run_date: str | None = None) -> dict[str, Any]:

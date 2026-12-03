@@ -345,6 +345,23 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
       )
       .run();
 
+    // Before any cloud run on 2026-12-03, GET /api/internal/sources?date=2026-12-03 reports cloud_run_completed_today: false
+    const preSourcesRes = await handleInternalRequest(
+      authedRequest("/api/internal/sources?date=2026-12-03", { method: "GET" }),
+      env,
+    );
+    expect(preSourcesRes.status).toBe(200);
+    expect(await preSourcesRes.json()).toMatchObject({
+      run_date: "2026-12-03",
+      cloud_run_completed_today: false,
+    });
+
+    const badSourcesDateRes = await handleInternalRequest(
+      authedRequest("/api/internal/sources?date=2026-02-30", { method: "GET" }),
+      env,
+    );
+    expect(badSourcesDateRes.status).toBe(400);
+
     const announcements: DailyAnnouncementSummary[] = [];
     const announceFn = vi.fn(async (_env: Env, summary: DailyAnnouncementSummary) => {
       announcements.push(summary);
@@ -457,7 +474,85 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
       },
     ]);
 
-    // Second cloud ingest on SAME run_date:
+    // After first cloud run, GET /api/internal/sources?date=2026-12-03 returns cloud_run_completed_today: true
+    const postSourcesRes = await handleInternalRequest(
+      authedRequest("/api/internal/sources?date=2026-12-03", { method: "GET" }),
+      env,
+    );
+    expect(postSourcesRes.status).toBe(200);
+    expect(await postSourcesRes.json()).toMatchObject({
+      run_date: "2026-12-03",
+      cloud_run_completed_today: true,
+    });
+    const nextDaySourcesRes = await handleInternalRequest(
+      authedRequest("/api/internal/sources?date=2026-12-04", { method: "GET" }),
+      env,
+    );
+    expect(await nextDaySourcesRes.json()).toMatchObject({
+      run_date: "2026-12-04",
+      cloud_run_completed_today: false,
+    });
+
+    // Second cloud ingest on SAME run_date WITHOUT force:
+    // - Must short-circuit with skipped: true, reason: "already_completed_today"
+    // - Must NOT modify jobs, seen_fingerprints, or overwrite daily_source_logs.newly_added with 0
+    // - Must NOT call announceFn
+    const skippedRes = await handleInternalRequest(
+      authedRequest("/api/internal/ingest", {
+        method: "POST",
+        body: JSON.stringify({
+          run_date: "2026-12-03",
+          run_mode: "cloud",
+          jobs: [
+            makeJobPayload({
+              id: "job-backup-overflow",
+              role_slug: "ui-ux-design",
+              normalized_url: "https://boards.greenhouse.io/acme/jobs/backup-overflow",
+              fingerprint: "acme::backup overflow",
+            }),
+          ],
+          source_logs: [
+            {
+              role_slug: "ui-ux-design",
+              source_name: "greenhouse:acme",
+              tier: 1,
+              status: "ok",
+              raw_fetched: 10,
+              matched_role: 2,
+              dedup_skipped: 2,
+              newly_added: 0,
+              needs_local_catchup: 0,
+              error_summary: null,
+            },
+          ],
+        }),
+      }),
+      env,
+      { announceFn },
+    );
+    expect(skippedRes.status).toBe(200);
+    expect(await skippedRes.json()).toEqual({
+      inserted_jobs: 0,
+      dedup_skipped: 0,
+      announced_guilds: 0,
+      skipped: true,
+      reason: "already_completed_today",
+    });
+    expect(announceFn).toHaveBeenCalledTimes(1);
+
+    const preservedLog = await db
+      .prepare(
+        `SELECT newly_added FROM daily_source_logs
+         WHERE run_date = '2026-12-03' AND role_slug = 'ui-ux-design' AND source_name = 'greenhouse:acme'`,
+      )
+      .first<{ newly_added: number }>();
+    expect(preservedLog?.newly_added).toBe(1);
+    const overflowJobRow = await db
+      .prepare("SELECT id FROM jobs WHERE id = 'job-backup-overflow'")
+      .first();
+    expect(overflowJobRow).toBeNull();
+
+    // Forced second cloud ingest (force: true) on SAME run_date:
     // - Duplicate by url:: (even with a different fingerprint & id) must be skipped
     // - New job for business-analyst is inserted
     // - announceFn MUST NOT be called a second time
@@ -467,6 +562,7 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
         body: JSON.stringify({
           run_date: "2026-12-03",
           run_mode: "cloud",
+          force: true,
           jobs: [
             makeJobPayload({
               id: "job-dup-url",
@@ -962,7 +1058,7 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
     const jobTotal = await db.prepare("SELECT COUNT(*) AS cnt FROM jobs").first<number>("cnt");
     expect(jobTotal).toBe(93);
 
-    // Retry cloud ingest with zero new jobs: now succeeds and announces once
+    // Retry forced cloud ingest with zero new jobs: now succeeds and announces once
     const okAnnounce = vi.fn(async () => 1);
     const retryRes = await handleInternalRequest(
       authedRequest("/api/internal/ingest", {
@@ -970,6 +1066,7 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
         body: JSON.stringify({
           run_date: "2026-12-03",
           run_mode: "cloud",
+          force: true,
           jobs: [],
           source_logs: [],
         }),
@@ -1039,5 +1136,110 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
       env,
     );
     expect(badIngestRes.status).toBe(400);
+  });
+
+  it("daily-lock guard preserves 20-cap jobs and daily_source_logs when backup cloud run hits already_completed_today", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db);
+
+    const twentyJobs = Array.from({ length: 20 }, (_, idx) => {
+      const n = idx + 1;
+      return makeJobPayload({
+        id: `cap-job-${n}`,
+        role_slug: "ui-ux-design",
+        company: `CapCo-${n}`,
+        title: `Product Designer ${n}`,
+        apply_url: `https://boards.greenhouse.io/capco/jobs/${n}`,
+        normalized_url: `https://boards.greenhouse.io/capco/jobs/${n}`,
+        fingerprint: `capco-${n}::product designer ${n}`,
+      });
+    });
+
+    const firstRes = await handleInternalRequest(
+      authedRequest("/api/internal/ingest", {
+        method: "POST",
+        body: JSON.stringify({
+          run_date: "2026-12-03",
+          run_mode: "cloud",
+          jobs: twentyJobs,
+          source_logs: [
+            {
+              role_slug: "ui-ux-design",
+              source_name: "greenhouse:capco",
+              tier: 1,
+              status: "ok",
+              raw_fetched: 25,
+              matched_role: 25,
+              dedup_skipped: 0,
+              newly_added: 20,
+              needs_local_catchup: 0,
+              error_summary: null,
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(firstRes.status).toBe(200);
+    expect(await firstRes.json()).toEqual({
+      inserted_jobs: 20,
+      dedup_skipped: 0,
+      announced_guilds: 0,
+    });
+
+    // Backup cron triggers second cloud ingest without force -> must skip & keep 20 jobs + newly_added = 20
+    const backupRes = await handleInternalRequest(
+      authedRequest("/api/internal/ingest", {
+        method: "POST",
+        body: JSON.stringify({
+          run_date: "2026-12-03",
+          run_mode: "cloud",
+          jobs: [
+            makeJobPayload({
+              id: "cap-overflow-21",
+              role_slug: "ui-ux-design",
+              company: "CapCo-21",
+              title: "Product Designer 21",
+              apply_url: "https://boards.greenhouse.io/capco/jobs/21",
+              normalized_url: "https://boards.greenhouse.io/capco/jobs/21",
+              fingerprint: "capco-21::product designer 21",
+            }),
+          ],
+          source_logs: [
+            {
+              role_slug: "ui-ux-design",
+              source_name: "greenhouse:capco",
+              tier: 1,
+              status: "ok",
+              raw_fetched: 25,
+              matched_role: 25,
+              dedup_skipped: 20,
+              newly_added: 0,
+              needs_local_catchup: 0,
+              error_summary: null,
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(backupRes.status).toBe(200);
+    expect(await backupRes.json()).toEqual({
+      inserted_jobs: 0,
+      dedup_skipped: 0,
+      announced_guilds: 0,
+      skipped: true,
+      reason: "already_completed_today",
+    });
+
+    const cloudJobCount = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE role_slug = 'ui-ux-design' AND date_found = '2026-12-03' AND ingest_mode = 'cloud'")
+      .first<number>("cnt");
+    expect(cloudJobCount).toBe(20);
+
+    const logRow = await db
+      .prepare("SELECT newly_added FROM daily_source_logs WHERE run_date = '2026-12-03' AND source_name = 'greenhouse:capco'")
+      .first<{ newly_added: number }>();
+    expect(logRow?.newly_added).toBe(20);
   });
 });

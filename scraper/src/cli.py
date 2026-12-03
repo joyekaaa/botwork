@@ -50,7 +50,7 @@ def _read_dotenv_vars(paths: tuple[Path, ...] | None = None) -> dict[str, str]:
     for env_path in (DEFAULT_DOTENV_PATHS if paths is None else paths):
         if not env_path.is_file():
             continue
-        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -157,6 +157,7 @@ def discover_enrich_and_ingest(
     run_mode: str,
     cap: int,
     max_per_company: int = 2,
+    force: bool = False,
     only_tier2_keys: set[str] | None = None,
     source_client: httpx.Client | None = None,
     now_utc: datetime | None = None,
@@ -166,7 +167,7 @@ def discover_enrich_and_ingest(
     seen_hashes = {str(h) for h in raw_seen_hashes if h}
 
     if not role_configs:
-        return client.post_ingest(run_date.isoformat(), run_mode, [], [])
+        return client.post_ingest(run_date.isoformat(), run_mode, [], [], force=force)
 
     raw_jobs, source_stats = sources.run_sources(
         sources_list,
@@ -191,7 +192,7 @@ def discover_enrich_and_ingest(
         jobs_payload.extend(job.to_ingest_dict() for job in selected)
         logs_payload.extend(log.to_ingest_dict() for log in logs_by_src.values())
 
-    return client.post_ingest(run_date.isoformat(), run_mode, jobs_payload, logs_payload)
+    return client.post_ingest(run_date.isoformat(), run_mode, jobs_payload, logs_payload, force=force)
 
 
 def run_seed(
@@ -209,12 +210,20 @@ def run_cloud(
     client: WorkerClient,
     *,
     run_date: date | None = None,
+    force: bool = False,
     source_client: httpx.Client | None = None,
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Execute full cloud discovery across active Worker sources and post ingest payload."""
     effective_date = run_date or today_wib()
-    snapshot = client.get_sources()
+    run_date_iso = effective_date.isoformat()
+    snapshot = client.get_sources(run_date=run_date_iso)
+    if snapshot.get("cloud_run_completed_today") and not force:
+        return {
+            "status": "noop",
+            "reason": "already_completed_today",
+            "run_date": run_date_iso,
+        }
     return discover_enrich_and_ingest(
         client,
         sources_list=snapshot.get("sources") or [],
@@ -224,6 +233,7 @@ def run_cloud(
         run_mode="cloud",
         cap=20,
         max_per_company=2,
+        force=force,
         source_client=source_client,
         now_utc=now_utc,
     )
@@ -241,6 +251,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--date",
         default=None,
         help="Optional run date override in YYYY-MM-DD (WIB)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Force cloud run even if today's cloud run already completed",
     )
     return parser
 
@@ -269,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.mode == "seed":
                 result = run_seed(client)
             elif args.mode == "cloud":
-                result = run_cloud(client, run_date=override_date)
+                result = run_cloud(client, run_date=override_date, force=args.force)
             else:
                 from .local_runner import now_wib_dt, run_local_catchup
 

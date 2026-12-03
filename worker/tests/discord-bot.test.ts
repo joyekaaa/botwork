@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestD1 } from "./helpers/d1-sqlite";
 import worker, { handleWorkerFetch } from "../src/index";
+import { normalizeSubmittedUrl } from "../src/discord/commands";
 import { verifyDiscordSignature } from "../src/discord/verify";
 import { announceDailySummary } from "../src/discord/rest";
 import { DISCORD_COMMANDS, registerDiscordCommands } from "../scripts/register-commands";
@@ -223,6 +224,12 @@ describe("Discord Bot HTTP Interactions, Minimalist UI & Commands", () => {
     const healthRes = await worker.fetch(new Request("https://worker.example/health"), env, ctx);
     expect(healthRes.status).toBe(200);
     expect(await healthRes.json()).toEqual({ ok: true });
+
+    expect(
+      normalizeSubmittedUrl(
+        "https://www.linkedin.com/jobs/view/12345/?trk=public_jobs_topcard&utm_source=feed&ref=abc&id=99",
+      ),
+    ).toBe("https://www.linkedin.com/jobs/view/12345?id=99");
   });
 
   it("test_guild_allowlist_blocks_unregistered_server_except_owner_setup", async () => {

@@ -612,3 +612,37 @@ def test_salary_word_boundaries_and_hourly_fx_rates():
     est_annual_idr, disp_annual_idr = parse_salary(annual_idr_job)
     assert est_annual_idr == 6_000_000
     assert disp_annual_idr == "Rp 6 jt/bln"
+
+
+def test_fx_salary_rejects_perk_stipends_and_unintervaled_small_amounts():
+    # Perk stipends / budgets / reimbursements / bonuses must NOT be parsed as salaries
+    for perk_desc in (
+        "Benefits include $1,500 home office setup.",
+        "We offer a $2,000 annual learning budget for every team member.",
+        "Annual wellness stipend of $1,200 plus flexible PTO.",
+        "$5,000 relocation allowance and $3,000 sign-on bonus.",
+        "Up to $500 hardware reimbursement and $300/month coworking credit.",
+        "Processed $5,000 in customer invoices per day.",
+    ):
+        est_idr, sal_disp = parse_salary(make_raw_job(location="Remote - Worldwide", is_remote=True, description=perk_desc))
+        assert est_idr is None, f"Expected None for {perk_desc!r}, got {est_idr} ({sal_disp})"
+        assert sal_disp == "Undisclosed"
+
+    # Legitimate FX salaries must continue to parse accurately (including when perks also appear in the JD)
+    valid_cases = [
+        ("Compensation: $120k - $150k", round(150_000 / 12 * 15_500), "USD 150,000/yr"),
+        ("$90,000 - $120,000/year", round(120_000 / 12 * 15_500), "USD 120,000/yr"),
+        ("Salary: $3,500/month", round(3_500 * 15_500), "USD 3,500/mo"),
+        ("$25 - $35 / hour", round(35 * 160 * 15_500), "USD 35/hr"),
+        ("USD 4,000/mo", round(4_000 * 15_500), "USD 4,000/mo"),
+        ("Base salary: $3,500", round(3_500 * 15_500), "USD 3,500/mo"),
+        (
+            "Perks:\n- $1,500 home office setup\n- $2,000 annual learning budget\nCompensation: $120,000 - $150,000/year",
+            round(150_000 / 12 * 15_500),
+            "USD 150,000/yr",
+        ),
+    ]
+    for desc, expected_idr, expected_prefix in valid_cases:
+        est_idr, sal_disp = parse_salary(make_raw_job(location="Remote - Worldwide", is_remote=True, description=desc))
+        assert est_idr == expected_idr, f"Failed for {desc!r}: got {est_idr} ({sal_disp})"
+        assert sal_disp.startswith(expected_prefix), f"Failed display for {desc!r}: got {sal_disp}"
