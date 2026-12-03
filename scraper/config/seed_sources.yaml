@@ -1,0 +1,437 @@
+sources:
+  # Tier 1: Public ATS company career boards
+  - adapter: "greenhouse"
+    slug_or_key: "xendit"
+    display_name: "Xendit (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "xendit"
+      company: "Xendit"
+      region: "indonesia"
+
+  - adapter: "greenhouse"
+    slug_or_key: "flip"
+    display_name: "Flip (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "flip"
+      company: "Flip"
+      region: "indonesia"
+
+  - adapter: "greenhouse"
+    slug_or_key: "figma"
+    display_name: "Figma (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "figma"
+      company: "Figma"
+
+  - adapter: "greenhouse"
+    slug_or_key: "gitlab"
+    display_name: "GitLab (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "gitlab"
+      company: "GitLab"
+
+  - adapter: "greenhouse"
+    slug_or_key: "canonical"
+    display_name: "Canonical (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "canonical"
+      company: "Canonical"
+
+  - adapter: "greenhouse"
+    slug_or_key: "netlify"
+    display_name: "Netlify (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "netlify"
+      company: "Netlify"
+
+  - adapter: "greenhouse"
+    slug_or_key: "airtable"
+    display_name: "Airtable (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "airtable"
+      company: "Airtable"
+
+  - adapter: "greenhouse"
+    slug_or_key: "wise"
+    display_name: "Wise (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "wise"
+      company: "Wise"
+
+  - adapter: "greenhouse"
+    slug_or_key: "stripe"
+    display_name: "Stripe (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "stripe"
+      company: "Stripe"
+
+  - adapter: "greenhouse"
+    slug_or_key: "vercel"
+    display_name: "Vercel (Greenhouse)"
+    tier: 1
+    is_active: 1
+    config:
+      board_token: "vercel"
+      company: "Vercel"
+
+  - adapter: "lever"
+    slug_or_key: "ninjavan"
+    display_name: "Ninja Van (Lever)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "ninjavan"
+      company: "Ninja Van"
+      region: "indonesia"
+
+  - adapter: "lever"
+    slug_or_key: "spotify"
+    display_name: "Spotify (Lever)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "spotify"
+      company: "Spotify"
+
+  - adapter: "ashby"
+    slug_or_key: "linear"
+    display_name: "Linear (Ashby)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "linear"
+      company: "Linear"
+
+  - adapter: "ashby"
+    slug_or_key: "zapier"
+    display_name: "Zapier (Ashby)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "zapier"
+      company: "Zapier"
+
+  - adapter: "ashby"
+    slug_or_key: "supabase"
+    display_name: "Supabase (Ashby)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "supabase"
+      company: "Supabase"
+
+  - adapter: "ashby"
+    slug_or_key: "notion"
+    display_name: "Notion (Ashby)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "notion"
+      company: "Notion"
+
+  - adapter: "ashby"
+    slug_or_key: "posthog"
+    display_name: "PostHog (Ashby)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "posthog"
+      company: "PostHog"
+
+  - adapter: "ashby"
+    slug_or_key: "ramp"
+    display_name: "Ramp (Ashby)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "ramp"
+      company: "Ramp"
+
+  - adapter: "smartrecruiters"
+    slug_or_key: "Grab"
+    display_name: "Grab (SmartRecruiters)"
+    tier: 1
+    is_active: 1
+    config:
+      company_identifier: "Grab"
+      slug: "Grab"
+      company: "Grab"
+      country: "id"
+      region: "indonesia"
+
+  - adapter: "smartrecruiters"
+    slug_or_key: "BibitId"
+    display_name: "Bibit & Stockbit (SmartRecruiters)"
+    tier: 1
+    is_active: 1
+    config:
+      company_identifier: "BibitId"
+      slug: "BibitId"
+      company: "Bibit & Stockbit"
+      country: "id"
+      region: "indonesia"
+
+  - adapter: "smartrecruiters"
+    slug_or_key: "Cermaticom"
+    display_name: "Cermati (SmartRecruiters)"
+    tier: 1
+    is_active: 1
+    config:
+      company_identifier: "Cermaticom"
+      slug: "Cermaticom"
+      company: "Cermati"
+      country: "id"
+      region: "indonesia"
+
+  - adapter: "smartrecruiters"
+    slug_or_key: "BoschGroup"
+    display_name: "Bosch Indonesia (SmartRecruiters)"
+    tier: 1
+    is_active: 1
+    config:
+      company_identifier: "BoschGroup"
+      slug: "BoschGroup"
+      company: "Bosch Indonesia"
+      country: "id"
+      region: "indonesia"
+
+  - adapter: "workable"
+    slug_or_key: "amartha"
+    display_name: "Amartha (Workable)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "amartha"
+      company: "Amartha"
+      region: "indonesia"
+
+  - adapter: "workable"
+    slug_or_key: "ajaib"
+    display_name: "Ajaib (Workable)"
+    tier: 1
+    is_active: 1
+    config:
+      slug: "ajaib"
+      company: "Ajaib"
+      region: "indonesia"
+
+  - adapter: "workday"
+    slug_or_key: "pwc/Global_Experienced_Careers"
+    display_name: "PwC Indonesia (Workday)"
+    tier: 1
+    is_active: 1
+    config:
+      company: "PwC Indonesia"
+      url: "https://pwc.wd3.myworkdayjobs.com/wday/cxs/pwc/Global_Experienced_Careers/jobs"
+      base_url: "https://pwc.wd3.myworkdayjobs.com/en-US/Global_Experienced_Careers"
+      search_text: "Indonesia"
+      region: "indonesia"
+
+  - adapter: "workday"
+    slug_or_key: "manulife/MFCJH_Jobs"
+    display_name: "Manulife Indonesia (Workday)"
+    tier: 1
+    is_active: 1
+    config:
+      company: "Manulife Indonesia"
+      url: "https://manulife.wd3.myworkdayjobs.com/wday/cxs/manulife/MFCJH_Jobs/jobs"
+      base_url: "https://manulife.wd3.myworkdayjobs.com/en-US/MFCJH_Jobs"
+      search_text: "Indonesia"
+      region: "indonesia"
+
+  # Tier 1: Public job boards, remote APIs & universal directories
+  - adapter: "kalibrr"
+    slug_or_key: "indonesia"
+    display_name: "Kalibrr Indonesia"
+    tier: 1
+    is_active: 1
+    config:
+      country: "Indonesia"
+      limit_per_query: 25
+
+  - adapter: "halodesigners"
+    slug_or_key: "default"
+    display_name: "HaloDesigners"
+    tier: 1
+    is_active: 1
+    config:
+      url: "https://www.halodesigners.com/job"
+      max_detail_fetches: 20
+
+  - adapter: "himalayas"
+    slug_or_key: "default"
+    display_name: "Himalayas"
+    tier: 1
+    is_active: 1
+    config:
+      limit_per_query: 20
+      include_indonesia_query: true
+
+  - adapter: "remotejobify"
+    slug_or_key: "indonesia"
+    display_name: "Remotejobify"
+    tier: 1
+    is_active: 1
+    config:
+      max_detail_fetches: 15
+      category_urls:
+        - "https://remotejobify.app/remote-jobs/indonesia/design/"
+        - "https://remotejobify.app/remote-jobs/indonesia/product/"
+        - "https://remotejobify.app/remote-jobs/indonesia/data/"
+        - "https://remotejobify.app/remote-jobs/indonesia/operations/"
+
+  - adapter: "hiringcafe"
+    slug_or_key: "default"
+    display_name: "HiringCafe"
+    tier: 1
+    is_active: 1
+    config:
+      endpoint: "https://hiring.cafe/api/mcp"
+      searches:
+        - search: "UI/UX Designer"
+          location: "Indonesia"
+          posted_within_days: 30
+          limit: 20
+          max_per_company: 2
+        - search: "Product Designer"
+          location: "Indonesia"
+          posted_within_days: 30
+          limit: 20
+          max_per_company: 2
+        - search: "Business Analyst"
+          location: "Indonesia"
+          posted_within_days: 30
+          limit: 20
+          max_per_company: 2
+        - search: "Product Designer"
+          workplace_types: ["Remote"]
+          posted_within_days: 14
+          limit: 20
+          max_per_company: 2
+        - search: "UI/UX Designer"
+          workplace_types: ["Remote"]
+          posted_within_days: 14
+          limit: 20
+          max_per_company: 2
+        - search: "Business Analyst"
+          workplace_types: ["Remote"]
+          posted_within_days: 14
+          limit: 20
+          max_per_company: 2
+
+  - adapter: "remotive"
+    slug_or_key: "default"
+    display_name: "Remotive"
+    tier: 1
+    is_active: 1
+    config:
+      limit: 80
+
+  - adapter: "remoteok"
+    slug_or_key: "default"
+    display_name: "RemoteOK"
+    tier: 1
+    is_active: 1
+    config: {}
+
+  - adapter: "jobicy"
+    slug_or_key: "default"
+    display_name: "Jobicy"
+    tier: 1
+    is_active: 1
+    config:
+      count: 50
+
+  - adapter: "idnremote"
+    slug_or_key: "default"
+    display_name: "IDNRemote"
+    tier: 1
+    is_active: 1
+    config:
+      url: "https://idnremote.com/"
+
+  - adapter: "gsheet_directory"
+    slug_or_key: "startup-id-directory"
+    display_name: "Indonesia Startup Careers Sheet"
+    tier: 1
+    is_active: 1
+    config:
+      sheet_id: "1X2Q1iSeAne_MUgziNt9Q7tzaciNszLyxS2n3faPCK-8"
+      gid: "636614546"
+
+  # Tier 2: Cloud-block-prone boards (best-effort in cloud + Local Catch-Up)
+  - adapter: "jobspy"
+    slug_or_key: "linkedin"
+    display_name: "LinkedIn (JobSpy)"
+    tier: 2
+    is_active: 1
+    config:
+      site_name: "linkedin"
+      results_per_query: 8
+      hours_old: 96
+      fetch_description: false
+      delay_min_sec: 4
+      delay_max_sec: 7
+      regions:
+        - "indonesia"
+        - "remote_global"
+
+  - adapter: "jobspy"
+    slug_or_key: "indeed"
+    display_name: "Indeed (JobSpy)"
+    tier: 2
+    is_active: 1
+    config:
+      site_name: "indeed"
+      results_per_query: 12
+      hours_old: 96
+      country_indeed: "Indonesia"
+      regions:
+        - "indonesia"
+        - "remote_global"
+
+  - adapter: "jobspy"
+    slug_or_key: "seek"
+    display_name: "SEEK / JobStreet (JobSpy)"
+    tier: 2
+    is_active: 1
+    config:
+      site_name: "seek"
+      results_per_query: 12
+      hours_old: 96
+      regions:
+        - "indonesia"
+
+  - adapter: "glints"
+    slug_or_key: "indonesia"
+    display_name: "Glints Indonesia"
+    tier: 2
+    is_active: 1
+    config:
+      country: "ID"
+
+  - adapter: "dealls"
+    slug_or_key: "indonesia"
+    display_name: "Dealls Indonesia"
+    tier: 2
+    is_active: 1
+    config:
+      country: "ID"

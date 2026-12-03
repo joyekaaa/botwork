@@ -1,0 +1,53 @@
+roles:
+  - slug: "ui-ux-design"
+    display_name: "UI/UX & Product Design"
+    sort_order: 1
+    keywords:
+      - "ui/ux designer"
+      - "ui ux designer"
+      - "product designer"
+      - "ux designer"
+      - "ui designer"
+      - "web designer"
+      - "design system"
+      - "design systems"
+      - "user experience designer"
+      - "user interface designer"
+      - "digital product designer"
+      - "uiux designer"
+      - "ux/ui designer"
+      - "ui/ux"
+    exclude_keywords:
+      - "software engineer"
+      - "software engineering"
+      - "frontend engineer"
+      - "backend engineer"
+      - "full-stack engineer"
+      - "fullstack engineer"
+      - "engineering manager"
+      - "devops"
+      - "sre"
+    queries:
+      - "UI/UX Designer"
+      - "Product Designer"
+      - "UX Designer"
+      - "UI Designer"
+
+  - slug: "business-analyst"
+    display_name: "Business Analyst"
+    sort_order: 2
+    keywords:
+      - "business analyst"
+      - "it business analyst"
+      - "product analyst"
+      - "functional analyst"
+      - "business systems analyst"
+    exclude_keywords:
+      - "system analyst"
+      - "systems analyst"
+      - "it system analyst"
+    queries:
+      - "Business Analyst"
+      - "Junior Business Analyst"
+      - "IT Business Analyst"
+      - "Product Analyst"

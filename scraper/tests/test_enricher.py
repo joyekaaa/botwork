@@ -1,0 +1,551 @@
+from datetime import date
+from pathlib import Path
+import yaml
+
+from src.dedup import (
+    is_seen,
+    make_fingerprint,
+    make_fp_seen_hash,
+    make_url_seen_hash,
+    normalize_url,
+)
+from src.enricher import (
+    detect_employment_type,
+    detect_seniority,
+    detect_work_mode,
+    enrich_and_select_for_role,
+    extract_experience,
+    extract_requirements_excerpt,
+    is_geo_eligible,
+    parse_salary,
+)
+from src.models import EnrichedJob, RawJob, RoleConfig, SourceLog
+
+CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+TODAY = date(2026, 12, 3)
+
+
+def make_role(slug: str = "ui-ux-design") -> RoleConfig:
+    roles_data = yaml.safe_load((CONFIG_DIR / "roles.yaml").read_text(encoding="utf-8"))
+    for entry in roles_data["roles"]:
+        if entry["slug"] == slug:
+            return RoleConfig(
+                slug=entry["slug"],
+                display_name=entry["display_name"],
+                keywords=entry["keywords"],
+                exclude_keywords=entry.get("exclude_keywords", []),
+                queries=entry.get("queries", []),
+                sort_order=entry.get("sort_order", 0),
+            )
+    raise ValueError(f"Unknown role slug: {slug}")
+
+
+def make_raw_job(**overrides) -> RawJob:
+    base = {
+        "job_id": "raw-1",
+        "source": "greenhouse:xendit",
+        "company": "Xendit",
+        "title": "Product Designer",
+        "location": "Jakarta, Indonesia",
+        "description": "Requirements:\n- 2-4 years experience in Figma\n- Design systems",
+        "url": "https://boards.greenhouse.io/xendit/jobs/123",
+        "date_posted": "2026-12-01",
+        "salary_min": None,
+        "salary_max": None,
+        "salary_currency": None,
+        "salary_interval": None,
+        "employment_type": "Full-time",
+        "is_remote": False,
+        "region": "indonesia",
+    }
+    base.update(overrides)
+    return RawJob(**base)
+
+
+def test_seed_configs_sanitized_and_complete():
+    roles_raw = (CONFIG_DIR / "roles.yaml").read_text(encoding="utf-8")
+    sources_raw = (CONFIG_DIR / "seed_sources.yaml").read_text(encoding="utf-8")
+    combined_raw = (roles_raw + "\n" + sources_raw).lower()
+
+    for forbidden in ("master_profile", "tracker.csv", "joyekaps", "min_monthly_idr", "ba_exclude_seniority", "proxies"):
+        assert forbidden not in combined_raw
+
+    roles_cfg = yaml.safe_load(roles_raw)["roles"]
+    by_slug = {r["slug"]: r for r in roles_cfg}
+    assert set(by_slug.keys()) == {"ui-ux-design", "business-analyst"}
+    assert len(by_slug["ui-ux-design"]["keywords"]) == 14
+    assert len(by_slug["business-analyst"]["keywords"]) == 5
+    assert "system analyst" in by_slug["business-analyst"]["exclude_keywords"]
+    assert "senior" not in by_slug["business-analyst"]["exclude_keywords"]
+    assert "intern" not in by_slug["business-analyst"]["exclude_keywords"]
+
+    sources_cfg = yaml.safe_load(sources_raw)["sources"]
+    keys = {(s["adapter"], s["slug_or_key"]): s for s in sources_cfg}
+    assert len(sources_cfg) >= 35
+    assert ("greenhouse", "xendit") in keys
+    assert ("lever", "ninjavan") in keys
+    assert ("ashby", "linear") in keys
+    assert ("smartrecruiters", "Grab") in keys
+    assert ("workable", "amartha") in keys
+    assert ("idnremote", "default") in keys
+    gsheet = keys[("gsheet_directory", "startup-id-directory")]
+    assert gsheet["tier"] == 1
+    assert gsheet["config"]["sheet_id"] == "1X2Q1iSeAne_MUgziNt9Q7tzaciNszLyxS2n3faPCK-8"
+    assert str(gsheet["config"]["gid"]) == "636614546"
+
+    for tier2_pair in [
+        ("jobspy", "linkedin"),
+        ("jobspy", "indeed"),
+        ("jobspy", "seek"),
+        ("glints", "indonesia"),
+        ("dealls", "indonesia"),
+    ]:
+        assert keys[tier2_pair]["tier"] == 2
+
+
+def test_dedup_normalization_and_dual_seen_keys():
+    u1 = normalize_url("HTTPS://Boards.Greenhouse.io/xendit/jobs/123/?utm_source=ig&ref=abc&gh_jid=99")
+    u2 = normalize_url("https://boards.greenhouse.io/xendit/jobs/123?gh_jid=99&trk=xyz")
+    assert u1 == "https://boards.greenhouse.io/xendit/jobs/123?gh_jid=99"
+    assert u1 == u2
+
+    fp = make_fingerprint("  PT. Grab   Indonesia ", " UI/UX   Designer ")
+    assert fp == "pt. grab indonesia::ui/ux designer"
+
+    url_hash = make_url_seen_hash(u1, "ui-ux-design")
+    fp_hash = make_fp_seen_hash(fp, "ui-ux-design")
+    assert url_hash == f"url::ui-ux-design::{u1}"
+    assert fp_hash == f"fp::ui-ux-design::{fp}"
+
+    assert is_seen(u1, "other::title", "ui-ux-design", {url_hash}) is True
+    assert is_seen("https://other.example/1", fp, "ui-ux-design", {fp_hash}) is True
+    assert is_seen(u1, fp, "business-analyst", {url_hash, fp_hash}) is False
+    assert is_seen("", "other::title", "ui-ux-design", {"url::ui-ux-design::"}) is False
+
+
+def test_geo_eligibility_rules():
+    # Accepted: Indonesia in all work modes
+    assert is_geo_eligible(make_raw_job(location="Jakarta, Indonesia (Onsite)"), "onsite") is True
+    assert is_geo_eligible(make_raw_job(location="Bandung, Indonesia"), "hybrid") is True
+    assert is_geo_eligible(make_raw_job(location="Bali"), "unknown") is True
+    assert is_geo_eligible(make_raw_job(location="Jakarta", is_remote=True), "remote") is True
+
+    # Accepted: Unrestricted / APAC / SEA / Worldwide remote
+    for loc in (
+        "Remote - Worldwide",
+        "Anywhere",
+        "Remote (Global)",
+        "Remote - APAC",
+        "Remote - Southeast Asia",
+        "Remote",
+    ):
+        assert is_geo_eligible(make_raw_job(location=loc, is_remote=True, region="global"), "remote") is True
+
+    # Rejected: Non-Indonesia onsite / hybrid / unknown
+    assert is_geo_eligible(make_raw_job(location="San Francisco, CA (Onsite)", region="global"), "onsite") is False
+    assert is_geo_eligible(make_raw_job(location="London, UK", region="global"), "hybrid") is False
+    assert is_geo_eligible(make_raw_job(location="Singapore", region="global"), "unknown") is False
+    assert is_geo_eligible(make_raw_job(location="Boise, ID", region="global"), "onsite") is False
+
+    # Rejected: Geo-locked remote
+    for locked_loc in (
+        "Remote - US Only",
+        "Remote (EU Only)",
+        "Remote - UK Only",
+        "Remote - Canada Only",
+        "Remote - EMEA Only",
+        "Remote - LATAM Only",
+    ):
+        assert is_geo_eligible(make_raw_job(location=locked_loc, is_remote=True, region="global"), "remote") is False
+
+    assert (
+        is_geo_eligible(
+            make_raw_job(
+                location="Remote",
+                description="Great team. Applicants must be US Citizens Only.",
+                is_remote=True,
+                region="global",
+            ),
+            "remote",
+        )
+        is False
+    )
+
+
+def test_open_bot_rules_keep_and_badge_all_levels_salaries_and_contracts():
+    ux_role = make_role("ui-ux-design")
+    ba_role = make_role("business-analyst")
+
+    low_salary_ux = make_raw_job(
+        job_id="low-sal",
+        company="Studio Satu",
+        title="Product Designer",
+        description="Gaji Rp 6.000.000. Requirements:\n- Figma",
+        employment_type="Full-time",
+    )
+    pkwt_ux = make_raw_job(
+        job_id="pkwt",
+        company="Studio Dua",
+        title="UI/UX Designer (PKWT)",
+        url="https://example.com/pkwt",
+        description="Kontrak PKWT 12 bulan. Gaji Rp 8.500.000,-. Requirements:\n- 1-3 years experience",
+        employment_type="PKWT",
+    )
+    intern_ux = make_raw_job(
+        job_id="intern-ux",
+        company="Studio Tiga",
+        title="UI/UX Design Intern",
+        url="https://example.com/intern",
+        description="Program magang 6 bulan. Serving 10 juta users.",
+        employment_type="Internship",
+    )
+    freelance_ux = make_raw_job(
+        job_id="freelance-ux",
+        company="Studio Empat",
+        title="Freelance UX Designer",
+        url="https://example.com/freelance",
+        location="Remote - Worldwide",
+        description="Project-based freelance designer.",
+        employment_type="",
+        is_remote=True,
+    )
+
+    ux_enriched, _ = enrich_and_select_for_role(
+        [low_salary_ux, pkwt_ux, intern_ux, freelance_ux],
+        ux_role,
+        seen_hashes=set(),
+        today=TODAY,
+    )
+    assert len(ux_enriched) == 4
+    by_title = {j.title: j for j in ux_enriched}
+
+    assert by_title["Product Designer"].estimated_monthly_idr == 6_000_000
+    assert "6" in by_title["Product Designer"].salary_display
+    assert by_title["Product Designer"].employment_type == "full_time"
+
+    assert by_title["UI/UX Designer (PKWT)"].employment_type == "contract"
+    assert by_title["UI/UX Designer (PKWT)"].estimated_monthly_idr == 8_500_000
+    assert by_title["UI/UX Designer (PKWT)"].exp_min_years == 1
+    assert by_title["UI/UX Designer (PKWT)"].exp_max_years == 3
+    assert by_title["UI/UX Designer (PKWT)"].exp_label == "1-3 thn"
+
+    assert by_title["UI/UX Design Intern"].employment_type == "internship"
+    assert by_title["UI/UX Design Intern"].seniority == "intern"
+    assert by_title["UI/UX Design Intern"].estimated_monthly_idr is None
+    assert by_title["UI/UX Design Intern"].salary_display == "Undisclosed"
+
+    assert by_title["Freelance UX Designer"].employment_type == "freelance"
+    assert by_title["Freelance UX Designer"].work_mode == "remote"
+
+    senior_ba = make_raw_job(
+        job_id="sr-ba",
+        company="Bank Alpha",
+        title="Senior Business Analyst",
+        url="https://example.com/sr-ba",
+        description="Requirements:\n- 5+ tahun pengalaman analisis bisnis",
+    )
+    system_analyst = make_raw_job(
+        job_id="sys-a",
+        company="Bank Beta",
+        title="System Analyst",
+        url="https://example.com/sys-a",
+    )
+    biz_sys_analyst = make_raw_job(
+        job_id="bsa",
+        company="Bank Gamma",
+        title="Business Systems Analyst",
+        url="https://example.com/bsa",
+    )
+    sw_eng_design_sys = make_raw_job(
+        job_id="swe-ds",
+        company="Bank Delta",
+        title="Software Engineer - Design Systems",
+        url="https://example.com/swe-ds",
+    )
+    ux_with_swe, _ = enrich_and_select_for_role([sw_eng_design_sys], ux_role, seen_hashes=set(), today=TODAY)
+    assert ux_with_swe == []
+
+    ba_enriched, _ = enrich_and_select_for_role(
+        [senior_ba, system_analyst, biz_sys_analyst],
+        ba_role,
+        seen_hashes=set(),
+        today=TODAY,
+    )
+    ba_by_title = {j.title: j for j in ba_enriched}
+    assert set(ba_by_title.keys()) == {"Senior Business Analyst", "Business Systems Analyst"}
+    assert ba_by_title["Senior Business Analyst"].seniority == "senior"
+    assert ba_by_title["Senior Business Analyst"].exp_min_years == 5
+    assert ba_by_title["Senior Business Analyst"].exp_max_years is None
+    assert ba_by_title["Senior Business Analyst"].exp_label == "5+ thn"
+
+
+def test_experience_extraction_cases():
+    assert extract_experience("Fresh graduate 0-1 thn experience in UI/UX") == (0, 1, "0-1 thn")
+    assert extract_experience("Must have 1-3 years of product design experience") == (1, 3, "1-3 thn")
+    assert extract_experience("Minimal 3+ tahun di bidang Business Analyst") == (3, None, "3+ thn")
+    assert extract_experience("Minimum 4 years in analytics") == (4, None, "4+ thn")
+    assert extract_experience("Founded 10 years ago. Minimal usia 22 tahun. Figma skills.") == (
+        None,
+        None,
+        "Tidak dicantumkan",
+    )
+
+
+def test_requirements_excerpt_section_slicing_and_cap():
+    jd = (
+        "About Us\n"
+        "We are a fast-growing fintech company across Indonesia.\n\n"
+        "Requirements:\n"
+        "- 2+ years in Product Design\n"
+        "- Strong Figma and Design System expertise\n"
+        "- Portfolio of shipped B2B products\n\n"
+        "Benefits:\n"
+        "- Health insurance and wellness stipend\n"
+        "- Flexible annual leave\n"
+    )
+    excerpt = extract_requirements_excerpt(jd)
+    assert "About Us" not in excerpt
+    assert "Health insurance" not in excerpt
+    assert "Strong Figma and Design System expertise" in excerpt
+    assert len(excerpt) <= 1500
+
+    huge_reqs = "Requirements:\n" + "\n".join(f"- Requirement skill item number {i} with detailed context" for i in range(80))
+    capped = extract_requirements_excerpt(huge_reqs)
+    assert len(capped) <= 1500
+    assert capped.endswith("...")
+
+    flat_jd = (
+        "About Us We build payment rails. Qualifications: 1-3 years UX research and Figma. "
+        "Benefits: Health insurance and remote stipend."
+    )
+    flat_excerpt = extract_requirements_excerpt(flat_jd)
+    assert "About Us" not in flat_excerpt
+    assert "Health insurance" not in flat_excerpt
+    assert "Qualifications: 1-3 years UX research and Figma." in flat_excerpt
+
+
+def test_no_stealth_fetcher_anywhere_in_scraper_src_or_requirements():
+    scraper_dir = CONFIG_DIR.parent
+    checked_files = [scraper_dir / "requirements.txt", *sorted((scraper_dir / "src").rglob("*.py"))]
+    for path in checked_files:
+        text = path.read_text(encoding="utf-8")
+        assert "StealthyFetcher" not in text
+        assert "StealthySession" not in text
+
+
+def test_staleness_cutoff_30_days():
+    ux_role = make_role("ui-ux-design")
+    stale_31 = make_raw_job(
+        job_id="stale",
+        title="Product Designer",
+        url="https://example.com/stale",
+        date_posted="2026-11-02",  # 31 days before 2026-12-03
+    )
+    boundary_30 = make_raw_job(
+        job_id="boundary",
+        title="UI Designer",
+        url="https://example.com/boundary",
+        date_posted="2026-11-03",  # exactly 30 days before 2026-12-03
+    )
+    undated = make_raw_job(
+        job_id="undated",
+        title="UX Designer",
+        url="https://example.com/undated",
+        date_posted="",
+    )
+
+    selected, _ = enrich_and_select_for_role(
+        [stale_31, boundary_30, undated],
+        ux_role,
+        seen_hashes=set(),
+        today=TODAY,
+    )
+    assert {j.title for j in selected} == {"UI Designer", "UX Designer"}
+    by_title = {j.title: j for j in selected}
+    assert by_title["UI Designer"].date_posted == "2026-11-03"
+    assert by_title["UX Designer"].date_posted is None
+
+
+def test_quota_cap_company_limit_ingest_schema_and_funnel_counters():
+    ux_role = make_role("ui-ux-design")
+
+    # 22 distinct-company jobs + 3 extra jobs from MegaCorp (total 4 from MegaCorp -> max 2 kept)
+    raw_jobs: list[RawJob] = []
+    for i in range(1, 23):
+        raw_jobs.append(
+            make_raw_job(
+                job_id=f"co-{i}",
+                source="greenhouse:xendit" if i <= 10 else "kalibrr",
+                company=f"Company {i}",
+                title=f"Product Designer {i}",
+                url=f"https://example.com/jobs/{i}",
+                date_posted=f"2026-12-{1 + (i % 3):02d}",
+                description=f"Requirements:\n- {i % 4 + 1} years Figma" + (" Gaji Rp 12 jt" if i % 2 == 0 else ""),
+            )
+        )
+    for k in range(1, 5):
+        raw_jobs.append(
+            make_raw_job(
+                job_id=f"mega-{k}",
+                source="kalibrr",
+                company="MegaCorp",
+                title=f"UX Designer Mega {k}",
+                url=f"https://example.com/mega/{k}",
+                date_posted="2026-12-03",
+                description="Requirements:\n- 2-3 years\n- Salary Rp 18 jt",
+            )
+        )
+
+    # Pre-existing seen job matched via URL & another via fingerprint
+    seen_hashes = {
+        make_url_seen_hash(normalize_url("https://example.com/jobs/1"), "ui-ux-design"),
+        make_fp_seen_hash(make_fingerprint("Company 2", "Product Designer 2"), "ui-ux-design"),
+    }
+
+    # Source with all matched jobs already seen (newly_added == 0) + blocked Tier 2 source
+    raw_jobs.append(
+        make_raw_job(
+            job_id="seen-board-1",
+            source="idnremote",
+            company="Company 2",
+            title="Product Designer 2",
+            url="https://idnremote.com/jobs/seen-2",
+            date_posted="2026-12-03",
+        )
+    )
+
+    source_stats = [
+        {"source_name": "greenhouse:xendit", "tier": 1, "status": "ok", "count": 10, "needs_local_catchup": False, "error": None},
+        {"source_name": "kalibrr", "tier": 1, "status": "ok", "count": 16, "needs_local_catchup": False, "error": None},
+        {"source_name": "idnremote", "tier": 1, "status": "ok", "count": 1, "needs_local_catchup": False, "error": None},
+        {"source_name": "jobspy:linkedin", "tier": 2, "status": "blocked", "count": 0, "needs_local_catchup": True, "error": "429 Too Many Requests"},
+    ]
+
+    selected, logs = enrich_and_select_for_role(
+        raw_jobs,
+        ux_role,
+        seen_hashes=seen_hashes,
+        today=TODAY,
+        cap=20,
+        max_per_company=2,
+        source_stats=source_stats,
+    )
+
+    assert len(selected) == 20
+    assert sum(1 for j in selected if j.company == "MegaCorp") == 2
+    # Prioritized newest date_posted (2026-12-03) first
+    assert selected[0].date_posted == "2026-12-03"
+    # Overflow jobs are NOT in selected & seen_hashes was NOT mutated
+    assert len(seen_hashes) == 2
+
+    # Verify ingest dict matches Worker schema
+    payload = selected[0].to_ingest_dict()
+    assert set(payload.keys()) == {
+        "id",
+        "role_slug",
+        "source",
+        "company",
+        "title",
+        "location",
+        "work_mode",
+        "employment_type",
+        "seniority",
+        "exp_min_years",
+        "exp_max_years",
+        "exp_label",
+        "estimated_monthly_idr",
+        "salary_display",
+        "requirements_excerpt",
+        "apply_url",
+        "normalized_url",
+        "fingerprint",
+        "date_posted",
+    }
+    assert ":" not in payload["id"] and len(payload["id"]) <= 64
+
+    # Verify funnel counters including newly_added == 0 and blocked Tier 2
+    assert logs["greenhouse:xendit"].raw_fetched == 10
+    assert logs["greenhouse:xendit"].dedup_skipped == 2
+    assert logs["idnremote"].to_ingest_dict() == {
+        "role_slug": "ui-ux-design",
+        "source_name": "idnremote",
+        "tier": 1,
+        "status": "ok",
+        "raw_fetched": 1,
+        "matched_role": 1,
+        "dedup_skipped": 1,
+        "newly_added": 0,
+        "needs_local_catchup": 0,
+        "error_summary": None,
+    }
+    assert logs["jobspy:linkedin"].to_ingest_dict() == {
+        "role_slug": "ui-ux-design",
+        "source_name": "jobspy:linkedin",
+        "tier": 2,
+        "status": "blocked",
+        "raw_fetched": 0,
+        "matched_role": 0,
+        "dedup_skipped": 0,
+        "newly_added": 0,
+        "needs_local_catchup": 1,
+        "error_summary": "429 Too Many Requests",
+    }
+    assert sum(log.newly_added for log in logs.values()) == 20
+
+
+def test_fx_salary_and_intra_batch_dedup_priority():
+    ux_role = make_role("ui-ux-design")
+    fx_job = make_raw_job(
+        job_id="fx-1",
+        source="himalayas",
+        company="RemoteCo",
+        title="Product Designer",
+        location="Remote - Worldwide",
+        description="Compensation: $60k - $80k / year. Requirements:\n- 3-5 years",
+        is_remote=True,
+    )
+    funding_job = make_raw_job(
+        job_id="fund-1",
+        source="kalibrr",
+        company="SeedCo",
+        title="Product Designer",
+        url="https://example.com/seedco",
+        description="Backed by $500k funding. Requirements:\n- Figma",
+    )
+    # Intra-batch duplicate: same company & title across two sources, richer one should win
+    dup_sparse = make_raw_job(
+        job_id="dup-sparse",
+        source="kalibrr",
+        company="DupCo",
+        title="UI/UX Designer",
+        url="https://kalibrr.com/jobs/dup-1",
+        description="UI/UX Designer needed.",
+        employment_type="",
+        date_posted="2026-12-01",
+    )
+    dup_rich = make_raw_job(
+        job_id="dup-rich",
+        source="greenhouse:xendit",
+        company="DupCo",
+        title="UI/UX Designer",
+        url="https://boards.greenhouse.io/dupco/jobs/1",
+        description="Gaji Rp 15 jt / bulan. Requirements:\n- 2-4 years experience in Figma and design systems",
+        employment_type="Full-time",
+        date_posted="2026-12-03",
+    )
+
+    selected, logs = enrich_and_select_for_role(
+        [fx_job, funding_job, dup_sparse, dup_rich],
+        ux_role,
+        seen_hashes=set(),
+        today=TODAY,
+    )
+    by_company = {j.company: j for j in selected}
+    assert set(by_company.keys()) == {"RemoteCo", "SeedCo", "DupCo"}
+    assert by_company["RemoteCo"].estimated_monthly_idr == round(80_000 / 12 * 15_500)
+    assert "USD 80,000/yr" in by_company["RemoteCo"].salary_display
+    assert by_company["SeedCo"].estimated_monthly_idr is None
+    assert by_company["SeedCo"].salary_display == "Undisclosed"
+    assert by_company["DupCo"].source == "greenhouse:xendit"
+    assert logs["kalibrr"].dedup_skipped == 1
+    assert logs["greenhouse:xendit"].newly_added == 1
