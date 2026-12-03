@@ -203,6 +203,16 @@ export function getUserId(interaction: DiscordInteraction): string {
   return interaction.member?.user?.id ?? interaction.user?.id ?? "";
 }
 
+export function isOwner(userId: string, env: Pick<Env, "OWNER_DISCORD_ID">): boolean {
+  return Boolean(
+    userId &&
+      env.OWNER_DISCORD_ID &&
+      userId.trim().length > 0 &&
+      env.OWNER_DISCORD_ID.trim().length > 0 &&
+      userId === env.OWNER_DISCORD_ID,
+  );
+}
+
 export function ephemeralTextResponse(
   content: string,
   responseType: 4 | 7 = DiscordResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
@@ -579,8 +589,16 @@ export async function postAdminApprovalForJob(
   if (!adminChannelId) return false;
 
   const card = buildAdminApprovalCard({ job, submitterId, guildId, candidate });
-  await sendChannelMessage(env, adminChannelId, card, fetchFn);
-  return true;
+  try {
+    await sendChannelMessage(env, adminChannelId, card, fetchFn);
+    return true;
+  } catch (err) {
+    console.error(
+      `Failed to post Admin Approval card for job ${job.id} to channel ${adminChannelId}:`,
+      err,
+    );
+    return false;
+  }
 }
 
 export async function sendJobsToUserDm(
@@ -612,7 +630,7 @@ async function handleSetupChannel(
   env: Env,
 ): Promise<DiscordInteractionResponse> {
   const userId = getUserId(interaction);
-  if (userId !== env.OWNER_DISCORD_ID) {
+  if (!isOwner(userId, env)) {
     return ephemeralTextResponse("Hanya owner bot yang dapat menjalankan perintah ini.");
   }
 
@@ -673,7 +691,7 @@ async function handleAdminSources(
   env: Env,
 ): Promise<DiscordInteractionResponse> {
   const userId = getUserId(interaction);
-  if (userId !== env.OWNER_DISCORD_ID) {
+  if (!isOwner(userId, env)) {
     return ephemeralTextResponse("Hanya owner bot yang dapat mengelola sumber.");
   }
 
@@ -792,7 +810,7 @@ async function handleAdminDeleteJob(
   env: Env,
 ): Promise<DiscordInteractionResponse> {
   const userId = getUserId(interaction);
-  if (userId !== env.OWNER_DISCORD_ID) {
+  if (!isOwner(userId, env)) {
     return ephemeralTextResponse("Hanya owner bot yang dapat menghapus/menolak loker.");
   }
 
@@ -1049,8 +1067,8 @@ async function processUploadLoker(
       return;
     }
 
-    const isOwner = userId === env.OWNER_DISCORD_ID;
-    const approvalStatus = isOwner ? "approved" : "pending";
+    const ownerSubmission = isOwner(userId, env);
+    const approvalStatus = ownerSubmission ? "approved" : "pending";
 
     await insertManualJob(fingerprint, approvalStatus);
 
@@ -1060,7 +1078,7 @@ async function processUploadLoker(
 
     const candidateRow = await insertCandidateIfNew();
 
-    if (isOwner) {
+    if (ownerSubmission) {
       await upsertSeenFingerprintsForJob(env.DB, jobRow);
       const descriptionLines = [
         `Lowongan **${jobRow.title} — ${jobRow.company}** langsung disetujui dan tayang di /loker.`,
@@ -1121,7 +1139,9 @@ async function processUploadLoker(
       );
     }
     if (!postedToAdmin) {
-      statusLines.push("Catatan: Admin channel belum dikonfigurasi, silakan hubungi owner.");
+      statusLines.push(
+        "Catatan: Tersimpan untuk review admin; notifikasi ke admin channel belum terkirim.",
+      );
     }
 
     await patch({

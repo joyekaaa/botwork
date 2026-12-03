@@ -1182,4 +1182,223 @@ describe("Discord Bot HTTP Interactions, Minimalist UI & Commands", () => {
       announced_guilds: 2,
     });
   });
+
+  it("hardens empty OWNER_DISCORD_ID, modal double-submit race (changes === 0), and admin channel post failure recovery", async () => {
+    const { publicKeyHex, privateKey } = await createEd25519TestKeys();
+    const db = createTestD1();
+    await seedDefaultRolesAndGuilds(db);
+    const baseEnv = makeEnv(db, publicKeyHex);
+    const { ctx, waitUntilPromises } = makeExecutionContext();
+
+    // 1. Unset OWNER_DISCORD_ID + missing member/user ID MUST fail closed across /setup-channel, /admin-sources, /admin-delete-job, and adm_* buttons
+    const emptyOwnerEnv = makeEnv(db, publicKeyHex, { OWNER_DISCORD_ID: "" });
+
+    const setupEmptyReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      id: "int-empty-owner-setup",
+      application_id: emptyOwnerEnv.DISCORD_APPLICATION_ID,
+      token: "tok-empty-1",
+      guild_id: "guild-unregistered",
+      data: {
+        name: "setup-channel",
+        options: [{ name: "announce_channel", type: 7, value: "chan-x" }],
+      },
+    });
+    const setupEmptyRes = await worker.fetch(setupEmptyReq, emptyOwnerEnv, ctx);
+    const setupEmptyJson = (await setupEmptyRes.json()) as { data: { content: string } };
+    expect(setupEmptyJson.data.content.toLowerCase()).toContain("belum terdaftar");
+
+    const adminSourcesEmptyReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      id: "int-empty-owner-adm",
+      application_id: emptyOwnerEnv.DISCORD_APPLICATION_ID,
+      token: "tok-empty-2",
+      guild_id: "guild-admin",
+      data: { name: "admin-sources", options: [{ name: "action", type: 3, value: "list" }] },
+    });
+    const adminSourcesEmptyRes = await worker.fetch(adminSourcesEmptyReq, emptyOwnerEnv, ctx);
+    const adminSourcesEmptyJson = (await adminSourcesEmptyRes.json()) as { data: { content: string } };
+    expect(adminSourcesEmptyJson.data.content.toLowerCase()).toContain("owner");
+
+    const admBtnEmptyReq = await signedInteractionRequest(privateKey, {
+      type: 3,
+      id: "int-empty-owner-btn",
+      application_id: emptyOwnerEnv.DISCORD_APPLICATION_ID,
+      token: "tok-empty-3",
+      guild_id: "guild-admin",
+      data: { custom_id: "adm_approve_job:u_nonexistent", component_type: 2 },
+    });
+    const admBtnEmptyRes = await worker.fetch(admBtnEmptyReq, emptyOwnerEnv, ctx);
+    const admBtnEmptyJson = (await admBtnEmptyRes.json()) as { data: { content: string } };
+    expect(admBtnEmptyJson.data.content.toLowerCase()).toContain("owner");
+
+    // 2. postAdminApprovalForJob channel error recovery in both /upload-loker and ul_modal submit
+    const patches: Array<Record<string, unknown>> = [];
+    const failingAdminChannelFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/webhooks/") && init?.method === "PATCH") {
+        patches.push(JSON.parse(String(init.body)));
+        return Response.json({ id: "orig" }, { status: 200 });
+      }
+      if (url.includes("/channels/chan-admin-mod/messages")) {
+        return new Response("Missing Access", { status: 403 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 2a. Non-owner /upload-loker with pre-filled title+company still succeeds as pending even when admin channel post fails
+      const ulPrefilledReq = await signedInteractionRequest(privateKey, {
+        type: 2,
+        id: "int-ul-prefilled-fail-chan",
+        application_id: baseEnv.DISCORD_APPLICATION_ID,
+        token: "tok-ul-pf",
+        guild_id: "guild-friends",
+        member: { user: { id: "user-1" } },
+        data: {
+          name: "upload-loker",
+          options: [
+            { name: "url", type: 3, value: "https://www.linkedin.com/posts/someone_prefilled" },
+            { name: "role", type: 3, value: "ui-ux-design" },
+            { name: "title", type: 3, value: "UX Researcher" },
+            { name: "company", type: 3, value: "Recovery Co" },
+          ],
+        },
+      });
+      await handleWorkerFetch(ulPrefilledReq, baseEnv, ctx, {
+        fetchFn: failingAdminChannelFetch as unknown as typeof fetch,
+      });
+      await Promise.all(waitUntilPromises.splice(0));
+
+      expect(patches).toHaveLength(1);
+      const patchEmbed = (patches[0] as { embeds: Array<{ title: string; description: string }> }).embeds[0]!;
+      expect(patchEmbed.title).toBe("Setoran Loker Diterima");
+      expect(patchEmbed.description).toContain("Menunggu persetujuan");
+
+      const pendingPrefilled = await db
+        .prepare("SELECT approval_status FROM jobs WHERE company = 'Recovery Co'")
+        .first<{ approval_status: string }>();
+      expect(pendingPrefilled?.approval_status).toBe("pending");
+
+      // 2b. Modal submit still succeeds as pending even when admin channel post fails
+      await db
+        .prepare(
+          `INSERT INTO jobs (
+             id, role_slug, source, company, title, location, work_mode, employment_type, seniority,
+             apply_url, normalized_url, fingerprint, date_found, ingest_mode, approval_status,
+             submitted_by_discord_id, submitted_guild_id
+           ) VALUES ('u_deadbeef', 'ui-ux-design', 'linkedin.com', '', '', '', 'unknown', 'unknown', 'unknown',
+                     'https://www.linkedin.com/posts/modal-recovery', 'https://www.linkedin.com/posts/modal-recovery',
+                     'draft::u_deadbeef', '2026-12-04', 'manual', 'draft', 'user-1', 'guild-friends')`,
+        )
+        .run();
+
+      const modalFailChanReq = await signedInteractionRequest(privateKey, {
+        type: 5,
+        id: "int-modal-fail-chan",
+        application_id: baseEnv.DISCORD_APPLICATION_ID,
+        token: "tok-modal-fc",
+        guild_id: "guild-friends",
+        member: { user: { id: "user-1" } },
+        data: {
+          custom_id: "ul_modal:u_deadbeef",
+          components: [
+            { type: 1, components: [{ type: 4, custom_id: "title", value: "UI Designer" }] },
+            { type: 1, components: [{ type: 4, custom_id: "company", value: "Modal Recovery Co" }] },
+            { type: 1, components: [{ type: 4, custom_id: "location", value: "Bandung" }] },
+            { type: 1, components: [{ type: 4, custom_id: "work_mode", value: "remote" }] },
+            { type: 1, components: [{ type: 4, custom_id: "notes", value: "Strong portfolio" }] },
+          ],
+        },
+      });
+      const modalFailChanRes = await handleWorkerFetch(modalFailChanReq, baseEnv, ctx, {
+        fetchFn: failingAdminChannelFetch as unknown as typeof fetch,
+      });
+      expect(modalFailChanRes.status).toBe(200);
+      const modalFailChanJson = (await modalFailChanRes.json()) as {
+        type: number;
+        data: { embeds: Array<{ title: string; description: string }> };
+      };
+      expect(modalFailChanJson.type).toBe(7);
+      expect(modalFailChanJson.data.embeds[0]!.title).toBe("Setoran Loker Diterima");
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    // 3. Double-submit race in handleModalSubmit: when UPDATE ... WHERE approval_status = 'draft' affects 0 rows,
+    // return "Draft lowongan ini sudah diproses." and DO NOT post Admin Approval card again.
+    await db
+      .prepare(
+        `INSERT INTO jobs (
+           id, role_slug, source, company, title, location, work_mode, employment_type, seniority,
+           apply_url, normalized_url, fingerprint, date_found, ingest_mode, approval_status,
+           submitted_by_discord_id, submitted_guild_id
+         ) VALUES ('u_race0001', 'ui-ux-design', 'linkedin.com', '', '', '', 'unknown', 'unknown', 'unknown',
+                   'https://www.linkedin.com/posts/race-test', 'https://www.linkedin.com/posts/race-test',
+                   'draft::u_race0001', '2026-12-04', 'manual', 'draft', 'user-1', 'guild-friends')`,
+      )
+      .run();
+
+    // Wrap db.prepare so the conditional UPDATE sees 0 changes (simulating a concurrent winner flipping draft -> pending)
+    const racingDb = {
+      prepare(query: string) {
+        const stmt = db.prepare(query);
+        if (query.includes("UPDATE jobs") && query.includes("approval_status = 'draft'")) {
+          return {
+            bind(...params: unknown[]) {
+              const bound = stmt.bind(...params);
+              return {
+                ...bound,
+                async run() {
+                  await db
+                    .prepare("UPDATE jobs SET approval_status = 'pending' WHERE id = 'u_race0001'")
+                    .run();
+                  return bound.run();
+                },
+              };
+            },
+          };
+        }
+        return stmt;
+      },
+      batch: db.batch.bind(db),
+      exec: db.exec.bind(db),
+      withSession: db.withSession.bind(db),
+      dump: db.dump.bind(db),
+    } as unknown as D1Database;
+
+    const raceEnv = makeEnv(racingDb, publicKeyHex);
+    const raceAdminPostFetch = vi.fn(async () => Response.json({ id: "should-not-send" }, { status: 200 }));
+
+    const raceModalReq = await signedInteractionRequest(privateKey, {
+      type: 5,
+      id: "int-modal-race",
+      application_id: raceEnv.DISCORD_APPLICATION_ID,
+      token: "tok-modal-race",
+      guild_id: "guild-friends",
+      member: { user: { id: "user-1" } },
+      data: {
+        custom_id: "ul_modal:u_race0001",
+        components: [
+          { type: 1, components: [{ type: 4, custom_id: "title", value: "Product Designer" }] },
+          { type: 1, components: [{ type: 4, custom_id: "company", value: "Race Co" }] },
+          { type: 1, components: [{ type: 4, custom_id: "location", value: "Jakarta" }] },
+          { type: 1, components: [{ type: 4, custom_id: "work_mode", value: "hybrid" }] },
+          { type: 1, components: [{ type: 4, custom_id: "notes", value: "Race check" }] },
+        ],
+      },
+    });
+    const raceModalRes = await handleWorkerFetch(raceModalReq, raceEnv, ctx, {
+      fetchFn: raceAdminPostFetch as unknown as typeof fetch,
+    });
+    const raceModalJson = (await raceModalRes.json()) as {
+      type: number;
+      data: { flags: number; content: string };
+    };
+    expect(raceModalJson.type).toBe(4);
+    expect(raceModalJson.data.flags).toBe(64);
+    expect(raceModalJson.data.content).toBe("Draft lowongan ini sudah diproses.");
+    expect(raceAdminPostFetch).not.toHaveBeenCalled();
+  });
 });

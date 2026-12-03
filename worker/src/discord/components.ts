@@ -18,6 +18,7 @@ import {
   approveSourceCandidateById,
   ephemeralTextResponse,
   getUserId,
+  isOwner,
   makeJobFingerprint,
   normalizeWorkModeInput,
   nowUtcIso,
@@ -200,7 +201,7 @@ async function handleAdminModerationButton(
     return null;
   }
 
-  if (userId !== env.OWNER_DISCORD_ID) {
+  if (!isOwner(userId, env)) {
     return ephemeralTextResponse("Hanya owner bot yang dapat melakukan moderasi.");
   }
 
@@ -485,11 +486,11 @@ export async function handleModalSubmit(
     );
   }
 
-  const isOwner = userId === env.OWNER_DISCORD_ID;
-  const nextStatus = isOwner ? "approved" : "pending";
+  const ownerSubmission = isOwner(userId, env);
+  const nextStatus = ownerSubmission ? "approved" : "pending";
   const finalExcerpt = notes || draft.requirements_excerpt || "";
 
-  await env.DB.prepare(
+  const updateRes = await env.DB.prepare(
     `UPDATE jobs
      SET title = ?, company = ?, location = ?, work_mode = ?,
          requirements_excerpt = ?, fingerprint = ?, approval_status = ?
@@ -497,6 +498,10 @@ export async function handleModalSubmit(
   )
     .bind(title, company, location, workMode, finalExcerpt, fingerprint, nextStatus, shortId)
     .run();
+
+  if ((updateRes.meta.changes ?? 0) === 0) {
+    return ephemeralTextResponse("Draft lowongan ini sudah diproses.");
+  }
 
   const updatedJob = (await env.DB.prepare("SELECT * FROM jobs WHERE id = ? LIMIT 1")
     .bind(shortId)
@@ -508,7 +513,7 @@ export async function handleModalSubmit(
     .bind(shortId)
     .first<SourceCandidateRow>();
 
-  if (isOwner) {
+  if (ownerSubmission) {
     await upsertSeenFingerprintsForJob(env.DB, updatedJob);
     return {
       type: DiscordResponseType.UPDATE_MESSAGE,
@@ -559,7 +564,11 @@ export async function handleModalSubmit(
           description: [
             `Lowongan **${updatedJob.title} — ${updatedJob.company}** telah dikirim untuk moderasi Admin.`,
             `**ID:** ${updatedJob.id} | **Status:** Menunggu persetujuan`,
-            ...(postedToAdmin ? [] : ["Catatan: Admin channel belum dikonfigurasi."]),
+            ...(postedToAdmin
+              ? []
+              : [
+                  "Catatan: Tersimpan untuk review admin; notifikasi ke admin channel belum terkirim.",
+                ]),
           ].join("\n"),
           color: ACCENT_COLOR,
         },

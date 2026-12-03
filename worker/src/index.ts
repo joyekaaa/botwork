@@ -5,6 +5,7 @@ import {
   getUserId,
   handleAutocomplete,
   handleSlashCommand,
+  isOwner,
 } from "./discord/commands";
 import { handleMessageComponent, handleModalSubmit } from "./discord/components";
 import { announceDailySummary } from "./discord/rest";
@@ -59,7 +60,7 @@ async function handleDiscordInteraction(
   const isOwnerSetup =
     interaction.type === DiscordInteractionType.APPLICATION_COMMAND &&
     interaction.data?.name === "setup-channel" &&
-    userId === env.OWNER_DISCORD_ID;
+    isOwner(userId, env);
 
   if (!isOwnerSetup) {
     const guildId = interaction.guild_id;
