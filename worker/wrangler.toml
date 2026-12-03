@@ -5,7 +5,7 @@ compatibility_date = "2026-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "job_radar_db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "39dee34e-9d31-4cc9-96ff-f6c640c9838d"
 migrations_dir = "migrations"
 
 [triggers]
@@ -14,4 +14,4 @@ migrations_dir = "migrations"
 crons = ["0 2 * * 1-5", "0 19 * * *"]
 
 [vars]
-GITHUB_REPO = "REPLACE_WITH_OWNER/job-radar-discord"
+GITHUB_REPO = "joyekaaa/botwork"
