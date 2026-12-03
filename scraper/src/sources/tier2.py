@@ -17,6 +17,7 @@ from ._common import (
     extract_jsonld_job_postings_from_selector,
     extract_jsonld_location,
     extract_queries_from_roles,
+    has_turnstile_or_block_marker,
     looks_like_block_error,
     parse_date_str,
     stable_hash_id,
@@ -30,6 +31,24 @@ def _scrape_jobs_fn():
     from jobspy import scrape_jobs
 
     return scrape_jobs
+
+
+def _parse_bool_cell(val: Any) -> bool:
+    """Parse JobSpy/JSON boolean values without treating NaN or 'False' strings as True."""
+    if val is None:
+        return False
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        if val != val:
+            return False
+        return val == 1
+    norm = str(val).strip().lower()
+    if norm in {"true", "1", "yes"}:
+        return True
+    if norm in {"false", "0", "no", "", "nan", "none", "nat", "<na>"}:
+        return False
+    return False
 
 
 def _safe_float(val: Any) -> float | None:
@@ -96,7 +115,7 @@ def _df_to_postings(
                 salary_currency=curr,
                 salary_interval=iv,
                 employment_type=emp_type,
-                is_remote=bool(row.get("is_remote")) or default_remote or "remote" in loc.lower(),
+                is_remote=_parse_bool_cell(row.get("is_remote")) or default_remote or "remote" in loc.lower(),
                 region=detect_region(loc, source_name, forced_region),
             )
         )
@@ -268,7 +287,7 @@ def _json_items_to_raw_jobs(
 
         loc = _item_location(item, "Indonesia")
         workplace = str(item.get("workplaceType") or item.get("workMode") or "").strip()
-        is_remote = bool(item.get("isRemote")) or "remote" in f"{workplace} {loc}".lower()
+        is_remote = _parse_bool_cell(item.get("isRemote")) or "remote" in f"{workplace} {loc}".lower()
 
         raw_emp = item.get("employmentTypes") or item.get("employmentType") or item.get("jobType")
         if isinstance(raw_emp, list):
@@ -397,16 +416,23 @@ def _fetch_tier2_board(
         sel = Selector(resp.text)
         next_data = _extract_next_data_json(sel)
         if next_data is not None:
-            any_ok = True
             items = _find_job_lists_in_dict(next_data)
+            if not items:
+                reason = has_turnstile_or_block_marker(resp.text)
+                if reason:
+                    blocked_exc = SourceBlockedError(reason)
+                    break
+            any_ok = True
             jobs.extend(_json_items_to_raw_jobs(items, source_name, url, seen_ids))
             continue
 
         jsonld_posts = extract_jsonld_job_postings_from_selector(sel)
         if jsonld_posts:
-            any_ok = True
-            jobs.extend(_jsonld_to_raw_jobs(jsonld_posts, source_name, url, seen_ids))
-            continue
+            parsed_jsonld = _jsonld_to_raw_jobs(jsonld_posts, source_name, url, seen_ids)
+            if parsed_jsonld:
+                any_ok = True
+                jobs.extend(parsed_jsonld)
+                continue
 
         card_links = [
             a
@@ -414,13 +440,15 @@ def _fetch_tier2_board(
             if any(sub in str(a.attrib.get("href") or "") for sub in card_href_substrings)
         ]
         if card_links:
-            any_ok = True
+            parsed_cards: list[RawJob] = []
+            matched_card = False
             for a in card_links:
                 href = str(a.attrib.get("href") or "").strip()
                 full_url = urljoin(url, href)
                 text_lines = [t.strip() for t in a.get_all_text(separator="\n", strip=True).splitlines() if t.strip()]
                 if not text_lines:
                     continue
+                matched_card = True
                 title = text_lines[0]
                 company = text_lines[1] if len(text_lines) > 1 else "Unknown"
                 loc = text_lines[2] if len(text_lines) > 2 else "Indonesia"
@@ -428,7 +456,7 @@ def _fetch_tier2_board(
                 if jid in seen_ids:
                     continue
                 seen_ids.add(jid)
-                jobs.append(
+                parsed_cards.append(
                     RawJob(
                         job_id=jid,
                         source=source_name,
@@ -441,10 +469,16 @@ def _fetch_tier2_board(
                         region="indonesia",
                     )
                 )
-            continue
+            if matched_card:
+                any_ok = True
+                jobs.extend(parsed_cards)
+                continue
 
-        # HTML response without __NEXT_DATA__, JSON-LD, or job links indicates an anti-bot/empty SPA gate
-        blocked_exc = SourceBlockedError(f"{source_name} returned empty/anti-bot HTML without job data")
+        # HTML response with 0 job items: flag Turnstile/interstitial or empty SPA anti-bot gate
+        reason = has_turnstile_or_block_marker(resp.text)
+        blocked_exc = SourceBlockedError(
+            reason or f"{source_name} returned empty/anti-bot HTML without job data"
+        )
         break
 
     if blocked_exc is not None:

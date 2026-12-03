@@ -19,6 +19,7 @@ from ._common import (
     check_response_blocked,
     detect_region,
     extract_queries_from_roles,
+    has_turnstile_or_block_marker,
     parse_date_str,
     parse_utc_datetime,
     stable_hash_id,
@@ -540,6 +541,10 @@ def fetch_halodesigners_jobs(
                 region=detect_region(location, source_name),
             )
         )
+    if not jobs:
+        reason = has_turnstile_or_block_marker(resp.text)
+        if reason:
+            raise SourceBlockedError(reason)
     return jobs
 
 
@@ -562,12 +567,13 @@ def fetch_remotejobify_jobs(
             resp = client.get(cat_url, headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True)
             check_response_blocked(resp)
             resp.raise_for_status()
-            any_ok = True
         except Exception as exc:
             last_exc = exc
             continue
 
         sel = Selector(resp.text)
+        matched_any_on_page = False
+        page_jobs: list[RawJob] = []
         for li in sel.css("li"):
             links = li.css("a[href]")
             job_a = next(
@@ -581,6 +587,7 @@ def fetch_remotejobify_jobs(
             uuid_match = _RJ_JOB_HREF_RE.match(job_href)
             if not uuid_match:
                 continue
+            matched_any_on_page = True
             jid = f"rj-{uuid_match.group(1)}"
             if jid in seen_ids:
                 continue
@@ -635,7 +642,7 @@ def fetch_remotejobify_jobs(
                 except Exception:
                     pass
 
-            jobs.append(
+            page_jobs.append(
                 RawJob(
                     job_id=jid,
                     source=source_name,
@@ -649,6 +656,14 @@ def fetch_remotejobify_jobs(
                     region=detect_region(loc, source_name),
                 )
             )
+
+        if not matched_any_on_page:
+            reason = has_turnstile_or_block_marker(resp.text)
+            if reason:
+                last_exc = SourceBlockedError(reason)
+                continue
+        any_ok = True
+        jobs.extend(page_jobs)
 
     if not any_ok and last_exc is not None:
         raise last_exc
@@ -839,9 +854,15 @@ def fetch_idnremote_jobs(
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
 
+    raw_items = _extract_vacancy_js_objects(resp.text)
+    if not raw_items:
+        reason = has_turnstile_or_block_marker(resp.text)
+        if reason:
+            raise SourceBlockedError(reason)
+
     jobs: list[RawJob] = []
     seen_ids: set[str] = set()
-    for item in _extract_vacancy_js_objects(resp.text):
+    for item in raw_items:
         if str(item.get("vacancy_status") or "").strip().lower() != "published":
             continue
         expires_dt = parse_utc_datetime(item.get("expires_at"))

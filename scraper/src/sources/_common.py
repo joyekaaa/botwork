@@ -43,14 +43,17 @@ _ID_LOC_TOKENS = (
 
 _INDONESIA_ONLY_SOURCES = frozenset({"kalibrr", "halodesigners", "idnremote", "glints", "dealls", "jobspy:seek"})
 
-_BLOCKED_HTML_MARKERS = (
+_INTERSTITIAL_HTML_MARKERS = (
     "cf-challenge-running",
     "cf-browser-verification",
     "/cdn-cgi/challenge-platform",
-    "challenges.cloudflare.com/turnstile",
-    "cf-turnstile",
     "enable javascript and cookies to continue",
     "checking your browser before accessing",
+)
+
+_TURNSTILE_HTML_MARKERS = (
+    "challenges.cloudflare.com/turnstile",
+    "cf-turnstile",
 )
 
 _BLOCKED_TITLE_RE = re.compile(
@@ -112,10 +115,28 @@ def detect_region(location: str, source: str = "", configured_region: str | None
     return "global"
 
 
-def is_blocked_html(html_text: str, final_url: str = "", request_url: str = "") -> str | None:
+def has_turnstile_or_block_marker(html_text: str) -> str | None:
+    """Return block reason when an empty-result HTML page has Turnstile or interstitial markers."""
+    lower = (html_text or "").lower()
+    for marker in (*_INTERSTITIAL_HTML_MARKERS, *_TURNSTILE_HTML_MARKERS):
+        if marker in lower:
+            return f"Anti-bot/Turnstile challenge detected ({marker})"
+    if _BLOCKED_TITLE_RE.search(html_text or ""):
+        return "Anti-bot or login wall page title detected"
+    return None
+
+
+def is_blocked_html(
+    html_text: str,
+    final_url: str = "",
+    request_url: str = "",
+    *,
+    check_turnstile: bool = False,
+) -> str | None:
     """Return block reason string if HTML looks like a WAF/CAPTCHA/login gate, else None."""
     lower = (html_text or "").lower()
-    for marker in _BLOCKED_HTML_MARKERS:
+    markers = (*_INTERSTITIAL_HTML_MARKERS, *_TURNSTILE_HTML_MARKERS) if check_turnstile else _INTERSTITIAL_HTML_MARKERS
+    for marker in markers:
         if marker in lower:
             return f"Anti-bot/Turnstile challenge detected ({marker})"
     if _BLOCKED_TITLE_RE.search(html_text or ""):
@@ -145,7 +166,7 @@ def check_response_blocked(resp: httpx.Response, *, require_non_empty: bool = Fa
 
     if "html" in content_type or not content_type or text.lstrip().startswith("<"):
         req_url = str(resp.request.url) if resp.request is not None else ""
-        reason = is_blocked_html(text, str(resp.url), req_url)
+        reason = is_blocked_html(text, str(resp.url), req_url, check_turnstile=(resp.status_code != 200))
         if reason:
             raise SourceBlockedError(reason)
         if resp.status_code == 503 and "cloudflare" in text.lower():

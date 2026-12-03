@@ -941,3 +941,119 @@ def test_seed_sources_yaml_all_entries_supported_by_run_sources(monkeypatch):
     assert all(s["status"] == "ok" for s in stats)
     assert {s["source_name"] for s in stats} == {canonical_source_name(src) for src in seed_cfg}
     assert "gsheet:startup-id-directory" in {s["source_name"] for s in stats}
+
+
+def test_jobspy_is_remote_handles_nan_and_false_strings(monkeypatch):
+    from src.sources import run_sources
+    import src.sources.tier2 as tier2_mod
+
+    def fake_scrape_jobs(**kwargs):
+        return pd.DataFrame([
+            {
+                "site": "linkedin",
+                "title": "Product Designer",
+                "company": "Onsite Jakarta Co",
+                "location": "Jakarta, Indonesia",
+                "job_url": "https://linkedin.com/jobs/view/nan-1",
+                "description": "Onsite role in Jakarta",
+                "date_posted": "2026-12-02",
+                "is_remote": float("nan"),
+            },
+            {
+                "site": "linkedin",
+                "title": "UI/UX Designer",
+                "company": "Onsite Bandung Co",
+                "location": "Bandung, Indonesia",
+                "job_url": "https://linkedin.com/jobs/view/false-str-2",
+                "description": "Onsite role in Bandung",
+                "date_posted": "2026-12-02",
+                "is_remote": "False",
+            },
+            {
+                "site": "linkedin",
+                "title": "UX Designer",
+                "company": "Remote ID Co",
+                "location": "Jakarta, Indonesia",
+                "job_url": "https://linkedin.com/jobs/view/true-str-3",
+                "description": "WFH role",
+                "date_posted": "2026-12-02",
+                "is_remote": "true",
+            },
+        ])
+
+    monkeypatch.setattr(tier2_mod, "_scrape_jobs_fn", lambda: fake_scrape_jobs)
+    sources = [
+        {"adapter": "jobspy", "slug_or_key": "linkedin", "tier": 2, "is_active": 1, "config": {"site_name": "linkedin", "delay_min_sec": 0, "delay_max_sec": 0, "regions": ["indonesia"]}},
+    ]
+    jobs, stats = run_sources(sources, make_roles())
+    assert stats[0]["status"] == "ok"
+    by_company = {j.company: j for j in jobs}
+    assert by_company["Onsite Jakarta Co"].is_remote is False
+    assert by_company["Onsite Bandung Co"].is_remote is False
+    assert by_company["Remote ID Co"].is_remote is True
+
+
+def test_http_200_turnstile_on_apply_form_still_extracts_jobs_while_empty_turnstile_blocks():
+    from src.sources import run_sources
+
+    jsonld_with_turnstile_form = """
+    <html><head>
+      <script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"JobPosting","title":"Product Designer",
+       "url":"https://corp.id/jobs/pd","description":"Figma","datePosted":"2026-12-02",
+       "hiringOrganization":{"@type":"Organization","name":"Corp ID"}}
+      </script>
+      <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+    </head><body>
+      <form action="/apply"><div class="cf-turnstile" data-sitekey="1x000000"></div></form>
+    </body></html>
+    """
+    halodesigners_with_turnstile = """
+    <html><body>
+      <a href="/new-jobs/acme-ui"><div>UI Designer</div><div>Acme</div><div>December 2, 2026</div><div>Full-time</div><div>Onsite</div><div>Jakarta</div></a>
+      <div class="cf-turnstile" data-sitekey="1x000000"></div>
+    </body></html>
+    """
+    glints_with_jobs_and_turnstile = """
+    <html><body>
+      <a href="/id/opportunities/jobs/ux-1"><div>UX Designer</div><div>GlintsCo</div><div>Jakarta</div></a>
+      <div class="cf-turnstile" data-sitekey="1x000000"></div>
+    </body></html>
+    """
+    dealls_empty_turnstile_gate = """
+    <html><head><title>Dealls</title></head><body>
+      <div class="cf-turnstile" data-sitekey="1x000000"></div>
+      <script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>
+    </body></html>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "corp.id/careers" in url:
+            return httpx.Response(200, text=jsonld_with_turnstile_form)
+        if "halodesigners.com/job" in url:
+            return httpx.Response(200, text=halodesigners_with_turnstile)
+        if "halodesigners.com/new-jobs/" in url:
+            return httpx.Response(200, text="<html><body><main><p>Figma role</p></main></body></html>")
+        if "glints.com" in url:
+            return httpx.Response(200, text=glints_with_jobs_and_turnstile)
+        if "dealls.com" in url:
+            return httpx.Response(200, text=dealls_empty_turnstile_gate)
+        return httpx.Response(404)
+
+    sources = [
+        {"adapter": "jsonld", "slug_or_key": "corp.id/careers", "tier": 1, "is_active": 1, "config": {"url": "https://corp.id/careers", "company": "Corp ID"}},
+        {"adapter": "halodesigners", "slug_or_key": "default", "tier": 1, "is_active": 1, "config": {"url": "https://www.halodesigners.com/job", "max_detail_fetches": 5}},
+        {"adapter": "glints", "slug_or_key": "indonesia", "tier": 2, "is_active": 1, "config": {"url": "https://glints.com/id/opportunities/jobs/explore"}},
+        {"adapter": "dealls", "slug_or_key": "indonesia", "tier": 2, "is_active": 1, "config": {"url": "https://dealls.com/loker"}},
+    ]
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        jobs, stats = run_sources(sources, make_roles(), client=client)
+
+    by_src = {s["source_name"]: s for s in stats}
+    assert by_src["jsonld:corp.id/careers"]["status"] == "ok" and by_src["jsonld:corp.id/careers"]["count"] == 1
+    assert by_src["halodesigners"]["status"] == "ok" and by_src["halodesigners"]["count"] == 1
+    assert by_src["glints"]["status"] == "ok" and by_src["glints"]["count"] == 1
+    assert by_src["dealls"]["status"] == "blocked" and by_src["dealls"]["needs_local_catchup"] is True
+    assert {j.source for j in jobs} == {"jsonld:corp.id/careers", "halodesigners", "glints"}

@@ -9,10 +9,12 @@ from scrapling.parser import Selector
 from ..models import RawJob, RoleConfig
 from ._common import (
     DEFAULT_HEADERS,
+    SourceBlockedError,
     check_response_blocked,
     detect_region,
     extract_jsonld_job_postings_from_selector,
     extract_jsonld_location,
+    has_turnstile_or_block_marker,
     parse_date_str,
     stable_hash_id,
     strip_html,
@@ -429,6 +431,10 @@ def fetch_jsonld_career_page(
                 region=detect_region(loc_str, src, region),
             )
         )
+    if not jobs:
+        reason = has_turnstile_or_block_marker(resp.text)
+        if reason:
+            raise SourceBlockedError(reason)
     return jobs
 
 
