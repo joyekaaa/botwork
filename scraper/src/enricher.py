@@ -91,7 +91,14 @@ _ID_LOC_TOKENS = (
     "utc+7",
     "gmt+7",
 )
-_ID_COUNTRY_CODE_RE = re.compile(r"(?:^|\bremote\s*[-–(]\s*|\()id\b(?:\))?", re.IGNORECASE)
+_ID_LOC_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(tok) for tok in _ID_LOC_TOKENS) + r")\b",
+    re.IGNORECASE,
+)
+_ID_COUNTRY_CODE_RE = re.compile(
+    r"^\s*id\s*$|\(\s*id\s*\)|\bremote\s*[-–—/]\s*id\s*$",
+    re.IGNORECASE,
+)
 _EXCLUDE_ID_RE = re.compile(
     r"\b(?:exclud(?:e|ing)\s+indonesia|not\s+(?:open\s+to\s+|available\s+in\s+|in\s+)?indonesia)\b",
     re.IGNORECASE,
@@ -104,13 +111,17 @@ _GENERIC_REMOTE_STRIP_RE = re.compile(
     r"\b(fully\s+remote|remote|work\s+from\s+anywhere|work\s+from\s+home|wfa|wfh|telecommute|100%)\b",
     re.IGNORECASE,
 )
+_GEOLOCK_REGIONS = (
+    r"us|usa|u\.s\.|united\s+states|eu|europe|emea|uk|united\s+kingdom|"
+    r"canada|latam|australia|india|singapore|anz"
+)
 _HARD_GEOLOCK_RE = re.compile(
-    r"\b(?:"
-    r"(?:us|usa|u\.s\.|united\s+states|eu|europe|emea|uk|united\s+kingdom|canada|latam|australia|india|singapore|anz)\s+only|"
-    r"(?:us|u\.s\.)\s+citizens?\s+only|"
-    r"(?:must|need\s+to|required\s+to)\s+(?:be\s+)?(?:located|based|reside|live)\s+in\s+(?:the\s+)?(?:us|usa|united\s+states|uk|eu|europe|canada|emea|latam|australia)|"
-    r"work\s+authorization\s+(?:in|for)\s+(?:the\s+)?(?:us|usa|united\s+states|uk|eu|canada)"
-    r")\b",
+    rf"\b(?:"
+    rf"(?:{_GEOLOCK_REGIONS})\s+only|"
+    rf"(?:us|u\.s\.)\s+citizens?\s+only|"
+    rf"(?:must|need\s+to|required\s+to)\s+(?:be\s+)?(?:located|based|reside|live)\s+in\s+(?:the\s+)?(?:{_GEOLOCK_REGIONS})|"
+    rf"work\s+authorization\s+(?:in|for)\s+(?:the\s+)?(?:{_GEOLOCK_REGIONS})"
+    rf")\b",
     re.IGNORECASE,
 )
 
@@ -130,11 +141,11 @@ _EXP_MIN_RE = re.compile(
 _EXP_EXACT_RE = re.compile(r"\b(\d{1,2})\s*(?:years?|yrs?|tahun|thn)\b", re.IGNORECASE)
 
 _IDR_RE = re.compile(
-    r"(?:rp\.?\s*|idr\s*)(\d+(?:[\.,]\d+)*)\s*(jt|juta|m|rb|ribu)?(?:\s*[-–to]+\s*(?:rp\.?\s*|idr\s*)?(\d+(?:[\.,]\d+)*)\s*(jt|juta|m|rb|ribu)?)?(?:\s*(?:/|per\s+)(bln|bulan|month|mo|thn|tahun|year|yr))?",
+    r"\b(?:rp\.?\s*|idr\s*)(\d+(?:[\.,]\d+)*)\s*(jt|juta|m|rb|ribu)?(?:\s*[-–to]+\s*(?:\b(?:rp\.?\s*|idr\s*))?(\d+(?:[\.,]\d+)*)\s*(jt|juta|m|rb|ribu)?)?(?:\s*(?:/\s*|per\s+)(bln|bulan|month|monthly|mo|thn|tahun|year|yearly|yr)\b)?",
     re.IGNORECASE,
 )
 _JUTA_RE = re.compile(
-    r"\b(\d+(?:[\.,]\d+)?)\s*(?:(?:-|–|to)\s*(\d+(?:[\.,]\d+)?))?\s*(jt|juta)(?:\s*(?:/|per\s+)(bln|bulan|month|mo|thn|tahun|year|yr))?",
+    r"\b(\d+(?:[\.,]\d+)?)\s*(?:(?:-|–|to)\s*(\d+(?:[\.,]\d+)?))?\s*(jt|juta)(?:\s*(?:/\s*|per\s+)(bln|bulan|month|monthly|mo|thn|tahun|year|yearly|yr)\b)?",
     re.IGNORECASE,
 )
 _JUTA_SALARY_CONTEXT_RE = re.compile(
@@ -146,7 +157,7 @@ _JUTA_NON_SALARY_FOLLOW_RE = re.compile(
     re.IGNORECASE,
 )
 _FX_RE = re.compile(
-    r"(?:(\$|usd\s*|sgd\s*|eur\s*|€|gbp\s*|£|aud\s*|myr\s*))(\d+(?:[,\.]\d+)*)\s*(k)?(?:\s*[-–to]+\s*(?:\$|usd\s*|sgd\s*|eur\s*|€|gbp\s*|£|aud\s*|myr\s*)?(\d+(?:[,\.]\d+)*)\s*(k)?)?(?:\s*(?:/|per\s+)(year|yr|annual|annually|month|mo|hr|hour))?",
+    r"(\$|€|£|\b(?:usd|sgd|eur|gbp|aud|myr)\s*)(\d+(?:[,\.]\d+)*)\s*(k)?(?:\s*[-–to]+\s*(?:(?:\$|€|£|\b(?:usd|sgd|eur|gbp|aud|myr))\s*)?(\d+(?:[,\.]\d+)*)\s*(k)?)?(?:\s*(?:/\s*|per\s+)(year|yearly|yr|annual|annually|month|monthly|mo|week|weekly|wk|hr|hour|hourly)\b)?",
     re.IGNORECASE,
 )
 _FX_NON_SALARY_FOLLOW_RE = re.compile(
@@ -246,10 +257,7 @@ def detect_work_mode(job: RawJob) -> str:
 def _is_indonesia_location(loc_l: str) -> bool:
     if not loc_l or "idaho" in loc_l:
         return False
-    if any(tok in loc_l for tok in _ID_LOC_TOKENS):
-        return True
-    stripped = loc_l.strip()
-    if stripped == "id":
+    if _ID_LOC_RE.search(loc_l):
         return True
     return bool(_ID_COUNTRY_CODE_RE.search(loc_l))
 
@@ -257,10 +265,10 @@ def _is_indonesia_location(loc_l: str) -> bool:
 def is_geo_eligible(job: RawJob, work_mode: str) -> bool:
     """Accept Indonesia (any work mode) and unrestricted/APAC/SEA/Worldwide remote; reject geo-locked or non-ID onsite/hybrid."""
     loc_l = (job.location or "").lower()
-    desc_head_l = (job.description or "")[:1500].lower()
+    desc_l = (job.description or "").lower()
     title_l = (job.title or "").lower()
 
-    if _EXCLUDE_ID_RE.search(f"{loc_l} {desc_head_l}"):
+    if _EXCLUDE_ID_RE.search(f"{loc_l} {desc_l}"):
         return False
 
     if _is_indonesia_location(loc_l):
@@ -270,7 +278,7 @@ def is_geo_eligible(job: RawJob, work_mode: str) -> bool:
         return not loc_l.strip() and job.region == "indonesia"
 
     # Remote job outside explicitly named Indonesia location
-    if _HARD_GEOLOCK_RE.search(f"{title_l}\n{loc_l}\n{desc_head_l}"):
+    if _HARD_GEOLOCK_RE.search(f"{title_l}\n{loc_l}\n{desc_l}"):
         return False
 
     if _INCLUSIVE_REMOTE_RE.search(loc_l):
@@ -366,7 +374,7 @@ def extract_experience(text: str) -> tuple[int | None, int | None, str]:
     return found if found is not None else (None, None, "Tidak dicantumkan")
 
 
-def _normalize_number(raw: str, unit: str | None) -> float | None:
+def _normalize_number(raw: str, unit: str | None, allow_small: bool = False) -> float | None:
     if not raw:
         return None
     cleaned = raw.strip().rstrip(".,")
@@ -390,7 +398,7 @@ def _normalize_number(raw: str, unit: str | None) -> float | None:
         val *= 1_000_000
     elif u in {"rb", "ribu", "k"}:
         val *= 1_000
-    elif val < 100 and not u:
+    elif val < 100 and not u and not allow_small:
         return None
     return val
 
@@ -401,7 +409,7 @@ def _to_monthly(amount: float, interval: str | None) -> float:
         return amount / 12.0
     if iv in {"hr", "hour", "hourly", "jam"}:
         return amount * 160.0
-    if iv in {"week", "weekly", "minggu"}:
+    if iv in {"week", "wk", "weekly", "minggu"}:
         return amount * 4.33
     return amount
 
@@ -425,7 +433,15 @@ def _format_salary_display(
     fx_interval: str | None = None,
 ) -> str:
     if fx_curr and fx_curr != "IDR" and fx_amount is not None:
-        iv_tag = "/yr" if (fx_interval or "").lower() in {"year", "yr", "yearly", "annual", "annually"} else "/mo"
+        iv_l = (fx_interval or "").lower()
+        if iv_l in {"year", "yr", "yearly", "annual", "annually", "thn", "tahun"}:
+            iv_tag = "/yr"
+        elif iv_l in {"hr", "hour", "hourly", "jam"}:
+            iv_tag = "/hr"
+        elif iv_l in {"week", "wk", "weekly", "minggu"}:
+            iv_tag = "/wk"
+        else:
+            iv_tag = "/mo"
         return f"{fx_curr} {int(round(fx_amount)):,}{iv_tag} (~{_format_idr_short(monthly_idr)}/bln)"
     if min_monthly_idr is not None and min_monthly_idr > 0 and min_monthly_idr < monthly_idr:
         return f"{_format_idr_short(min_monthly_idr)} - {_format_idr_short(monthly_idr)}/bln"
@@ -502,7 +518,12 @@ def parse_salary(job: RawJob, rates: dict[str, int] | None = None) -> tuple[int 
         )
         rate = rate_map.get(curr, 15_500)
         eff_k = k2 or k1
-        val = _normalize_number(n2, eff_k) if n2 else _normalize_number(n1, k1 or eff_k)
+        allow_small = bool(iv)
+        val = (
+            _normalize_number(n2, eff_k, allow_small=allow_small)
+            if n2
+            else _normalize_number(n1, k1 or eff_k, allow_small=allow_small)
+        )
         if val is not None:
             if not iv and val >= 20_000:
                 iv = "yearly"

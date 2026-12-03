@@ -1,11 +1,11 @@
 import re
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-_TRACKING_PARAMS = frozenset({"ref", "source", "trk", "fbclid", "gclid", "mc_cid", "mc_eid"})
+_TRACKING_PARAMS = frozenset({"ref", "source", "trk", "fbclid", "gclid", "gh_src", "mc_cid", "mc_eid"})
 
 
 def normalize_url(url: str) -> str:
-    """Normalize a job URL by lowercasing scheme/host, stripping tracking params, and trimming trailing slash."""
+    """Normalize a job URL matching Worker normalizeSubmittedUrl."""
     if not url or not url.strip():
         return ""
     parsed = urlparse(url.strip())
@@ -14,11 +14,12 @@ def normalize_url(url: str) -> str:
         for k, v in parse_qsl(parsed.query, keep_blank_values=False)
         if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS
     )
+    path = (parsed.path.rstrip("/") or "/") if parsed.netloc else parsed.path.rstrip("/")
     return urlunparse(
         (
             parsed.scheme.lower(),
             parsed.netloc.lower(),
-            parsed.path.rstrip("/"),
+            path,
             "",
             urlencode(kept_query),
             "",
@@ -26,11 +27,13 @@ def normalize_url(url: str) -> str:
     )
 
 
+def _norm_fp_part(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
+
 def make_fingerprint(company: str, title: str) -> str:
-    """Build normalized company::title deduplication fingerprint."""
-    c = re.sub(r"\s+", " ", (company or "").strip().lower())
-    t = re.sub(r"\s+", " ", (title or "").strip().lower())
-    return f"{c}::{t}"
+    """Build normalized company::title fingerprint aligned with Worker makeJobFingerprint."""
+    return f"{_norm_fp_part(company)}::{_norm_fp_part(title)}"
 
 
 def make_url_seen_hash(norm_url: str, role_slug: str) -> str:

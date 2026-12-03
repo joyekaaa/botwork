@@ -104,13 +104,16 @@ def test_seed_configs_sanitized_and_complete():
 
 
 def test_dedup_normalization_and_dual_seen_keys():
-    u1 = normalize_url("HTTPS://Boards.Greenhouse.io/xendit/jobs/123/?utm_source=ig&ref=abc&gh_jid=99")
+    u1 = normalize_url("HTTPS://Boards.Greenhouse.io/xendit/jobs/123/?utm_source=ig&ref=abc&gh_src=li&gh_jid=99")
     u2 = normalize_url("https://boards.greenhouse.io/xendit/jobs/123?gh_jid=99&trk=xyz")
     assert u1 == "https://boards.greenhouse.io/xendit/jobs/123?gh_jid=99"
     assert u1 == u2
+    assert normalize_url("https://example.com") == "https://example.com/"
+    assert normalize_url("https://example.com/?gh_src=linkedin&utm_medium=social") == "https://example.com/"
 
     fp = make_fingerprint("  PT. Grab   Indonesia ", " UI/UX   Designer ")
-    assert fp == "pt. grab indonesia::ui/ux designer"
+    assert fp == "pt grab indonesia::ui ux designer"
+    assert make_fingerprint("PT. Grab", "UI/UX Designer") == "pt grab::ui ux designer"
 
     url_hash = make_url_seen_hash(u1, "ui-ux-design")
     fp_hash = make_fp_seen_hash(fp, "ui-ux-design")
@@ -129,6 +132,8 @@ def test_geo_eligibility_rules():
     assert is_geo_eligible(make_raw_job(location="Bandung, Indonesia"), "hybrid") is True
     assert is_geo_eligible(make_raw_job(location="Bali"), "unknown") is True
     assert is_geo_eligible(make_raw_job(location="Jakarta", is_remote=True), "remote") is True
+    assert is_geo_eligible(make_raw_job(location="ID", is_remote=True), "remote") is True
+    assert is_geo_eligible(make_raw_job(location="Remote (ID)", is_remote=True), "remote") is True
 
     # Accepted: Unrestricted / APAC / SEA / Worldwide remote
     for loc in (
@@ -141,13 +146,18 @@ def test_geo_eligibility_rules():
     ):
         assert is_geo_eligible(make_raw_job(location=loc, is_remote=True, region="global"), "remote") is True
 
-    # Rejected: Non-Indonesia onsite / hybrid / unknown
+    # Rejected: Non-Indonesia onsite / hybrid / unknown & substring / Idaho traps
     assert is_geo_eligible(make_raw_job(location="San Francisco, CA (Onsite)", region="global"), "onsite") is False
     assert is_geo_eligible(make_raw_job(location="London, UK", region="global"), "hybrid") is False
     assert is_geo_eligible(make_raw_job(location="Singapore", region="global"), "unknown") is False
     assert is_geo_eligible(make_raw_job(location="Boise, ID", region="global"), "onsite") is False
+    assert is_geo_eligible(make_raw_job(location="ID, USA", region="global"), "onsite") is False
+    assert is_geo_eligible(make_raw_job(location="Remote - ID, USA", is_remote=True, region="global"), "remote") is False
+    assert is_geo_eligible(make_raw_job(location="Remote (ID: 123)", is_remote=True, region="global"), "remote") is False
+    assert is_geo_eligible(make_raw_job(location="Globalisation Hub, UK", region="global"), "onsite") is False
+    assert is_geo_eligible(make_raw_job(location="Remote - Globalisation EU", is_remote=True, region="global"), "remote") is False
 
-    # Rejected: Geo-locked remote
+    # Rejected: Geo-locked remote (location & bottom of long description)
     for locked_loc in (
         "Remote - US Only",
         "Remote (EU Only)",
@@ -163,6 +173,34 @@ def test_geo_eligibility_rules():
             make_raw_job(
                 location="Remote",
                 description="Great team. Applicants must be US Citizens Only.",
+                is_remote=True,
+                region="global",
+            ),
+            "remote",
+        )
+        is False
+    )
+
+    long_tail_geolock = ("About the team and design craft. " * 100) + "\nEligibility: Candidates must be located in Singapore."
+    assert (
+        is_geo_eligible(
+            make_raw_job(
+                location="Remote",
+                description=long_tail_geolock,
+                is_remote=True,
+                region="global",
+            ),
+            "remote",
+        )
+        is False
+    )
+
+    india_auth_tail = ("About the team. " * 100) + "\nRequires work authorization in India."
+    assert (
+        is_geo_eligible(
+            make_raw_job(
+                location="Remote",
+                description=india_auth_tail,
                 is_remote=True,
                 region="global",
             ),
@@ -549,3 +587,28 @@ def test_fx_salary_and_intra_batch_dedup_priority():
     assert by_company["DupCo"].source == "greenhouse:xendit"
     assert logs["kalibrr"].dedup_skipped == 1
     assert logs["greenhouse:xendit"].newly_added == 1
+
+
+def test_salary_word_boundaries_and_hourly_fx_rates():
+    for false_sal_desc in (
+        "Empowering entrepreneur 2025 initiatives in fintech.",
+        "Prevent fraud 1500 transactions per second.",
+        "Modernizing ERP 1000000 scale workflows.",
+    ):
+        est_idr, sal_disp = parse_salary(make_raw_job(description=false_sal_desc))
+        assert est_idr is None
+        assert sal_disp == "Undisclosed"
+
+    hourly_job = make_raw_job(
+        location="Remote - Worldwide",
+        description="Hourly rate: $25 - $35 / hour for contract UI/UX work.",
+        is_remote=True,
+    )
+    est_hourly, disp_hourly = parse_salary(hourly_job)
+    assert est_hourly == round(35 * 160 * 15_500)
+    assert disp_hourly.startswith("USD 35/hr")
+
+    annual_idr_job = make_raw_job(description="Total kompensasi Rp 72 jt / tahun.")
+    est_annual_idr, disp_annual_idr = parse_salary(annual_idr_job)
+    assert est_annual_idr == 6_000_000
+    assert disp_annual_idr == "Rp 6 jt/bln"
