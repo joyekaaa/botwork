@@ -1,0 +1,17 @@
+name = "job-radar-discord"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "job_radar_db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[triggers]
+# 02:00 UTC Mon-Fri = 09:00 WIB (GitHub workflow dispatch)
+# 19:00 UTC daily = 02:00 WIB (D1 retention auto-pruning)
+crons = ["0 2 * * 1-5", "0 19 * * *"]
+
+[vars]
+GITHUB_REPO = "REPLACE_WITH_OWNER/job-radar-discord"
