@@ -1,11 +1,16 @@
 [CmdletBinding()]
 param(
     [string]$TaskName = "JobRadarLocalCatchup",
-    [string]$ScraperDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
+    [string]$ScraperDir = "",
     [switch]$Unregister
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($ScraperDir)) {
+    $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+    $ScraperDir = (Resolve-Path (Join-Path $ScriptDir "..")).Path
+}
 
 if ($Unregister) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
