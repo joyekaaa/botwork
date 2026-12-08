@@ -12,6 +12,7 @@ class RoleConfig:
     exclude_keywords: list[str] = field(default_factory=list)
     queries: list[str] = field(default_factory=list)
     sort_order: int = 0
+    priority: int = 50
 
 
 @dataclass

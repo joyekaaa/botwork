@@ -944,14 +944,16 @@ describe("Discord Bot HTTP Interactions, Minimalist UI & Commands", () => {
       "https://discord.com/api/v10/channels/chan-announce-friends/messages",
     ]);
 
-    // Verify register-commands defines all 7 commands and registers via PUT
+    // Verify register-commands defines all 9 commands and registers via PUT
     expect(DISCORD_COMMANDS.map((c) => c.name)).toEqual([
       "loker",
       "saved",
       "sources",
       "upload-loker",
+      "ajukan-role",
       "setup-channel",
       "admin-sources",
+      "admin-roles",
       "admin-delete-job",
     ]);
 
@@ -1407,5 +1409,406 @@ describe("Discord Bot HTTP Interactions, Minimalist UI & Commands", () => {
     expect(raceModalJson.data.flags).toBe(64);
     expect(raceModalJson.data.content).toBe("Draft lowongan ini sudah diproses.");
     expect(raceAdminPostFetch).not.toHaveBeenCalled();
+  });
+
+  it("handles /ajukan-role 2-stage pre-filter, admin approve/reject + DM + idempotency, owner auto-approve, and /admin-roles", async () => {
+    const { publicKeyHex, privateKey } = await createEd25519TestKeys();
+    const db = createTestD1();
+    await seedDefaultRolesAndGuilds(db);
+    const env = makeEnv(db, publicKeyHex);
+    const { ctx, waitUntilPromises } = makeExecutionContext();
+
+    const flushWaitUntil = async () => {
+      await Promise.all(waitUntilPromises.splice(0, waitUntilPromises.length));
+    };
+
+    // 1. Stage 1 static rejection: invalid name + generic keyword + duplicate -> no market fetch, no DB insert
+    const noFetch = vi.fn(async () => Response.json({ jobs: [] }, { status: 200 }));
+    const stage1Req = await signedInteractionRequest(privateKey, {
+      type: 2,
+      id: "int-ajukan-1",
+      application_id: env.DISCORD_APPLICATION_ID,
+      token: "tok-ajukan-1",
+      guild_id: "guild-friends",
+      member: { user: { id: "user-proposer" } },
+      data: {
+        name: "ajukan-role",
+        options: [
+          { name: "nama", type: 3, value: "X!" },
+          { name: "kata_kunci", type: 3, value: "engineer, engineer" },
+        ],
+      },
+    });
+    const stage1Res = await handleWorkerFetch(stage1Req, env, ctx, {
+      fetchFn: noFetch as unknown as typeof fetch,
+    });
+    const stage1Ack = (await stage1Res.json()) as { type: number; data: { flags: number } };
+    expect(stage1Ack).toEqual({ type: 5, data: { flags: 64 } });
+    await flushWaitUntil();
+
+    // Only the PATCH @original webhook call should have occurred (0 external market fetches)
+    expect(noFetch).toHaveBeenCalledTimes(1);
+    const [stage1PatchUrl, stage1PatchInit] = noFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(stage1PatchUrl).toContain("/messages/@original");
+    const stage1PatchPayload = JSON.parse(String(stage1PatchInit.body)) as {
+      embeds: Array<{ title: string; description: string }>;
+    };
+    expect(stage1PatchPayload.embeds[0]!.title).toBe("Usulan Role Ditolak");
+    expect(stage1PatchPayload.embeds[0]!.description).toContain("terlalu umum");
+    expect(stage1PatchPayload.embeds[0]!.description).toContain("duplikat");
+    expect(EMOJI_PATTERN.test(JSON.stringify(stage1PatchPayload))).toBe(false);
+    expect(await db.prepare("SELECT COUNT(*) AS cnt FROM role_proposals").first<number>("cnt")).toBe(0);
+
+    // 2. Stage 2 zero-match rejection (at least one source responded 200 OK with 0 matches)
+    const zeroMarketCalls: Array<{ url: string; body?: string }> = [];
+    const zeroMarketFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      zeroMarketCalls.push({ url, body: init?.body ? String(init.body) : undefined });
+      if (url.includes("kalibrr.com") || url.includes("himalayas.app") || url.includes("remotive.com")) {
+        return Response.json({ jobs: [] }, { status: 200 });
+      }
+      return Response.json({}, { status: 200 });
+    });
+
+    const stage2RejectReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      id: "int-ajukan-2",
+      application_id: env.DISCORD_APPLICATION_ID,
+      token: "tok-ajukan-2",
+      guild_id: "guild-friends",
+      member: { user: { id: "user-proposer" } },
+      data: {
+        name: "ajukan-role",
+        options: [
+          { name: "nama", type: 3, value: "Quantum Astrologer" },
+          { name: "kata_kunci", type: 3, value: "quantum astrologer" },
+        ],
+      },
+    });
+    await handleWorkerFetch(stage2RejectReq, env, ctx, {
+      fetchFn: zeroMarketFetch as unknown as typeof fetch,
+    });
+    await flushWaitUntil();
+
+    const zeroPatchCall = zeroMarketCalls.find((c) => c.url.includes("/messages/@original"));
+    expect(zeroPatchCall).toBeDefined();
+    expect(zeroPatchCall!.body).toContain("belum ada loker berjudul itu di sumber publik");
+    expect(await db.prepare("SELECT COUNT(*) AS cnt FROM role_proposals").first<number>("cnt")).toBe(0);
+
+    // 3. Stage 2 fail-open when ALL 3 sources fail -> saved pending + admin card flagged "tidak terverifikasi"
+    const allFailCalls: Array<{ url: string; body?: string }> = [];
+    const allFailFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      allFailCalls.push({ url, body: init?.body ? String(init.body) : undefined });
+      if (url.includes("kalibrr.com") || url.includes("himalayas.app") || url.includes("remotive.com")) {
+        return new Response("Blocked", { status: 403 });
+      }
+      return Response.json({ id: "msg-1" }, { status: 200 });
+    });
+
+    const unverifiedReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      id: "int-ajukan-3",
+      application_id: env.DISCORD_APPLICATION_ID,
+      token: "tok-ajukan-3",
+      guild_id: "guild-friends",
+      member: { user: { id: "user-proposer" } },
+      data: {
+        name: "ajukan-role",
+        options: [
+          { name: "nama", type: 3, value: "QA Automation" },
+          { name: "kata_kunci", type: 3, value: "qa automation, sdet" },
+        ],
+      },
+    });
+    await handleWorkerFetch(unverifiedReq, env, ctx, {
+      fetchFn: allFailFetch as unknown as typeof fetch,
+    });
+    await flushWaitUntil();
+
+    const unverifiedCardCall = allFailCalls.find((c) => c.url.includes("/channels/chan-admin-mod/messages"));
+    expect(unverifiedCardCall).toBeDefined();
+    expect(unverifiedCardCall!.body!.toLowerCase()).toContain("tidak terverifikasi");
+
+    // Clean up unverified pending proposal before testing verified flow
+    await db.prepare("DELETE FROM role_proposals WHERE slug = 'qa-automation'").run();
+
+    // 4. Valid member submission with market match -> pending proposal, NOT yet in roles, Admin Approval card sent
+    const validCalls: Array<{ url: string; body?: string }> = [];
+    const validFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      validCalls.push({ url, body: init?.body ? String(init.body) : undefined });
+      if (url.includes("kalibrr.com")) {
+        return Response.json({ jobs: [{ name: "Senior Data Engineer" }] }, { status: 200 });
+      }
+      if (url.includes("himalayas.app") || url.includes("remotive.com")) {
+        return Response.json({ jobs: [] }, { status: 200 });
+      }
+      return Response.json({ id: "admin-card-1" }, { status: 200 });
+    });
+
+    const memberProposeReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      id: "int-ajukan-4",
+      application_id: env.DISCORD_APPLICATION_ID,
+      token: "tok-ajukan-4",
+      guild_id: "guild-friends",
+      member: { user: { id: "user-proposer" } },
+      data: {
+        name: "ajukan-role",
+        options: [
+          { name: "nama", type: 3, value: "Data Engineer" },
+          { name: "kata_kunci", type: 3, value: "data engineer, etl developer" },
+          { name: "catatan", type: 3, value: "Banyak dibutuhkan tim data" },
+        ],
+      },
+    });
+    await handleWorkerFetch(memberProposeReq, env, ctx, {
+      fetchFn: validFetch as unknown as typeof fetch,
+    });
+    await flushWaitUntil();
+
+    const pendingProp = await db
+      .prepare("SELECT * FROM role_proposals WHERE slug = 'data-engineer' LIMIT 1")
+      .first<{ id: string; status: string }>();
+    expect(pendingProp).toBeDefined();
+    expect(pendingProp!.status).toBe("pending");
+
+    // Must NOT be in `roles` before admin approval
+    expect(
+      await db.prepare("SELECT 1 FROM roles WHERE slug = 'data-engineer'").first(),
+    ).toBeNull();
+
+    const adminCardPost = validCalls.find((c) => c.url.includes("/channels/chan-admin-mod/messages"));
+    expect(adminCardPost).toBeDefined();
+    const adminCardPayload = JSON.parse(adminCardPost!.body!) as {
+      embeds: Array<{ title: string; description: string }>;
+      components: Array<{ components: Array<{ label: string; custom_id: string }> }>;
+    };
+    expect(EMOJI_PATTERN.test(JSON.stringify(adminCardPayload))).toBe(false);
+    const approveBtn = adminCardPayload.components[0]!.components[0]!;
+    const rejectBtn = adminCardPayload.components[0]!.components[1]!;
+    expect(approveBtn.custom_id).toBe(`adm_approve_role:${pendingProp!.id}`);
+    expect(rejectBtn.custom_id).toBe(`adm_reject_role:${pendingProp!.id}`);
+    expect(approveBtn.custom_id.length).toBeLessThanOrEqual(100);
+    expect(rejectBtn.custom_id.length).toBeLessThanOrEqual(100);
+
+    // 5. Non-owner clicking approve button is refused
+    const nonOwnerApproveReq = await signedInteractionRequest(privateKey, {
+      type: 3,
+      guild_id: "guild-admin",
+      member: { user: { id: "user-proposer" } },
+      data: { custom_id: approveBtn.custom_id },
+    });
+    const nonOwnerApproveRes = await handleWorkerFetch(nonOwnerApproveReq, env, ctx);
+    expect(((await nonOwnerApproveRes.json()) as { data: { content: string } }).data.content).toContain(
+      "Hanya owner bot",
+    );
+
+    // 6. Owner clicks Approve -> role activated (priority 55), card updated, DM fails 403 yet approval succeeds
+    const dmCalls: string[] = [];
+    const dmFailFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      dmCalls.push(url);
+      if (url.includes("/users/@me/channels")) {
+        return new Response("Cannot send messages to this user", { status: 403 });
+      }
+      return Response.json({ id: "dm-msg" }, { status: 200 });
+    });
+
+    const ownerApproveReq = await signedInteractionRequest(privateKey, {
+      type: 3,
+      guild_id: "guild-admin",
+      member: { user: { id: "owner-1" } },
+      data: { custom_id: approveBtn.custom_id },
+    });
+    const ownerApproveRes = await handleWorkerFetch(ownerApproveReq, env, ctx, {
+      fetchFn: dmFailFetch as unknown as typeof fetch,
+    });
+    await flushWaitUntil();
+
+    const ownerApproveJson = (await ownerApproveRes.json()) as {
+      type: number;
+      data: { embeds: Array<{ description: string }>; components: Array<{ components: Array<{ disabled?: boolean }> }> };
+    };
+    expect(ownerApproveJson.type).toBe(7);
+    expect(ownerApproveJson.data.components[0]!.components.every((b) => b.disabled === true)).toBe(true);
+    expect(dmCalls.some((u) => u.includes("/users/@me/channels"))).toBe(true);
+
+    const activatedRole = await db
+      .prepare("SELECT slug, is_active, priority, sort_order FROM roles WHERE slug = 'data-engineer'")
+      .first<{ slug: string; is_active: number; priority: number; sort_order: number }>();
+    expect(activatedRole).toEqual({
+      slug: "data-engineer",
+      is_active: 1,
+      priority: 55,
+      sort_order: 3,
+    });
+
+    // 7. Double-click Approve -> idempotent, NO second role, NO second DM
+    const dmCallsBeforeSecond = dmCalls.length;
+    const secondApproveReq = await signedInteractionRequest(privateKey, {
+      type: 3,
+      guild_id: "guild-admin",
+      member: { user: { id: "owner-1" } },
+      data: { custom_id: approveBtn.custom_id },
+    });
+    const secondApproveRes = await handleWorkerFetch(secondApproveReq, env, ctx, {
+      fetchFn: dmFailFetch as unknown as typeof fetch,
+    });
+    await flushWaitUntil();
+    const secondApproveJson = (await secondApproveRes.json()) as {
+      type: number;
+      data: { components: Array<{ components: Array<{ disabled?: boolean }> }> };
+    };
+    expect(secondApproveJson.type).toBe(7);
+    expect(secondApproveJson.data.components[0]!.components.every((b) => b.disabled === true)).toBe(true);
+    expect(dmCalls.length).toBe(dmCallsBeforeSecond);
+
+    // 8. Reject flow + best-effort DM + no role row created
+    await db
+      .prepare(
+        `INSERT INTO role_proposals (
+           id, slug, display_name, keywords_json, queries_json, status, submitted_by_discord_id, guild_id
+         ) VALUES ('rp_rej1', 'qa-engineer', 'QA Engineer', '["qa engineer"]', '["QA Engineer"]', 'pending', 'user-proposer', 'guild-friends')`,
+      )
+      .run();
+    const dmSuccessFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/users/@me/channels")) {
+        return Response.json({ id: "dm-chan-1" }, { status: 200 });
+      }
+      return Response.json({ id: "dm-msg-1" }, { status: 200 });
+    });
+    const rejectReq = await signedInteractionRequest(privateKey, {
+      type: 3,
+      guild_id: "guild-admin",
+      member: { user: { id: "owner-1" } },
+      data: { custom_id: "adm_reject_role:rp_rej1" },
+    });
+    const rejectRes = await handleWorkerFetch(rejectReq, env, ctx, {
+      fetchFn: dmSuccessFetch as unknown as typeof fetch,
+    });
+    await flushWaitUntil();
+    expect(((await rejectRes.json()) as { type: number }).type).toBe(7);
+    expect(dmSuccessFetch).toHaveBeenCalledTimes(2);
+    expect(await db.prepare("SELECT 1 FROM roles WHERE slug = 'qa-engineer'").first()).toBeNull();
+    expect(
+      await db.prepare("SELECT status FROM role_proposals WHERE id = 'rp_rej1'").first<string>("status"),
+    ).toBe("rejected");
+
+    // 9. Owner submitting /ajukan-role auto-approves immediately without admin card
+    const ownerCalls: string[] = [];
+    const ownerAutoFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      ownerCalls.push(url);
+      if (url.includes("kalibrr.com")) {
+        return Response.json({ jobs: [{ name: "Flutter Developer" }] }, { status: 200 });
+      }
+      return Response.json({ jobs: [] }, { status: 200 });
+    });
+    const ownerProposeReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      id: "int-ajukan-owner",
+      application_id: env.DISCORD_APPLICATION_ID,
+      token: "tok-ajukan-owner",
+      guild_id: "guild-admin",
+      member: { user: { id: "owner-1" } },
+      data: {
+        name: "ajukan-role",
+        options: [
+          { name: "nama", type: 3, value: "Flutter Engineer" },
+          { name: "kata_kunci", type: 3, value: "flutter developer, flutter engineer" },
+        ],
+      },
+    });
+    await handleWorkerFetch(ownerProposeReq, env, ctx, {
+      fetchFn: ownerAutoFetch as unknown as typeof fetch,
+    });
+    await flushWaitUntil();
+
+    expect(ownerCalls.some((u) => u.includes("/channels/chan-admin-mod/messages"))).toBe(false);
+    const ownerRole = await db
+      .prepare("SELECT is_active, priority FROM roles WHERE slug = 'flutter-engineer'")
+      .first<{ is_active: number; priority: number }>();
+    expect(ownerRole).toEqual({ is_active: 1, priority: 55 });
+
+    // 10. /admin-roles (non-owner refused, list, priority, toggle, autocomplete includes inactive)
+    const nonOwnerAdminRoles = await signedInteractionRequest(privateKey, {
+      type: 2,
+      guild_id: "guild-friends",
+      member: { user: { id: "user-proposer" } },
+      data: { name: "admin-roles", options: [{ name: "action", type: 3, value: "list" }] },
+    });
+    const nonOwnerAdminRolesRes = await handleWorkerFetch(nonOwnerAdminRoles, env, ctx);
+    expect(((await nonOwnerAdminRolesRes.json()) as { data: { content: string } }).data.content).toContain(
+      "Hanya owner bot",
+    );
+
+    const toggleReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      guild_id: "guild-admin",
+      member: { user: { id: "owner-1" } },
+      data: {
+        name: "admin-roles",
+        options: [
+          { name: "action", type: 3, value: "toggle" },
+          { name: "slug", type: 3, value: "flutter-engineer" },
+        ],
+      },
+    });
+    const toggleRes = await handleWorkerFetch(toggleReq, env, ctx);
+    expect(((await toggleRes.json()) as { data: { content: string } }).data.content).toContain("nonaktif");
+
+    const prioReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      guild_id: "guild-admin",
+      member: { user: { id: "owner-1" } },
+      data: {
+        name: "admin-roles",
+        options: [
+          { name: "action", type: 3, value: "priority" },
+          { name: "slug", type: 3, value: "data-engineer" },
+          { name: "priority", type: 4, value: 25 },
+        ],
+      },
+    });
+    const prioRes = await handleWorkerFetch(prioReq, env, ctx);
+    expect(((await prioRes.json()) as { data: { content: string } }).data.content).toContain("25");
+    expect(
+      await db.prepare("SELECT priority FROM roles WHERE slug = 'data-engineer'").first<number>("priority"),
+    ).toBe(25);
+
+    const listReq = await signedInteractionRequest(privateKey, {
+      type: 2,
+      guild_id: "guild-admin",
+      member: { user: { id: "owner-1" } },
+      data: { name: "admin-roles", options: [{ name: "action", type: 3, value: "list" }] },
+    });
+    const listRes = await handleWorkerFetch(listReq, env, ctx);
+    const listJson = (await listRes.json()) as { data: { embeds: Array<{ title: string; fields: Array<{ value: string }> }> } };
+    expect(listJson.data.embeds[0]!.title).toBe("Admin Roles");
+    expect(EMOJI_PATTERN.test(JSON.stringify(listJson))).toBe(false);
+
+    // /admin-roles autocomplete includes inactive roles
+    const acAdminReq = await signedInteractionRequest(privateKey, {
+      type: 4,
+      guild_id: "guild-admin",
+      member: { user: { id: "owner-1" } },
+      data: {
+        name: "admin-roles",
+        options: [
+          { name: "action", type: 3, value: "toggle" },
+          { name: "slug", type: 3, value: "flutter", focused: true },
+        ],
+      },
+    });
+    const acAdminRes = await handleWorkerFetch(acAdminReq, env, ctx);
+    const acAdminJson = (await acAdminRes.json()) as {
+      type: number;
+      data: { choices: Array<{ name: string; value: string }> };
+    };
+    expect(acAdminJson.type).toBe(8);
+    expect(acAdminJson.data.choices.some((c) => c.value === "flutter-engineer")).toBe(true);
   });
 });

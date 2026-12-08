@@ -1,16 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { createTestD1 } from "./helpers/d1-sqlite";
 import {
+  approveRoleProposalById,
+  countUserPendingRoleProposals,
   getActiveRoles,
+  getAllRoles,
   getLatestRunDate,
   getOrInitFilterState,
+  getPendingRoleProposals,
   getSourceLogsForRole,
   getUserBookmarks,
   pruneExpiredData,
   queryFilteredJobs,
+  rejectRoleProposalById,
   saveFilterState,
   toggleBookmark,
+  toggleRoleActive,
   todayWibIso,
+  updateRolePriority,
 } from "../src/db/queries";
 import type {
   ApprovalStatus,
@@ -408,6 +415,7 @@ describe("D1 Query Engine (queries.ts)", () => {
 
     const activeRoles = await getActiveRoles(db);
     expect(activeRoles.map((r) => r.slug)).toEqual(["ui-ux-design", "business-analyst"]);
+    expect(activeRoles.every((r) => typeof r.priority === "number")).toBe(true);
 
     // Filter state init & save
     const initialState = await getOrInitFilterState(db, "user-42", "ui-ux-design");
@@ -558,5 +566,79 @@ describe("D1 Query Engine (queries.ts)", () => {
       5,
     );
     expect(res.total).toBe(1);
+  });
+
+  it("manages role proposals (atomic approve/reject) and admin role priority/toggle queries", async () => {
+    const db = createTestD1();
+    await seedRole(db, "ui-ux-design", "UI/UX & Product Design", 1, 1);
+    await db
+      .prepare("UPDATE roles SET priority = 20 WHERE slug = 'ui-ux-design'")
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO role_proposals (
+           id, slug, display_name, keywords_json, queries_json, notes, status,
+           market_check_json, submitted_by_discord_id, guild_id, created_at
+         ) VALUES
+         ('rp_1', 'data-engineer', 'Data Engineer', '["data engineer","etl engineer"]', '["Data Engineer"]', 'Banyak dicari', 'pending', '{"totalMatches":5}', 'user-1', 'guild-1', '2026-12-08T01:00:00Z'),
+         ('rp_2', 'qa-engineer', 'QA Engineer', '["qa engineer"]', '["QA Engineer"]', '', 'pending', '{"totalMatches":3}', 'user-1', 'guild-1', '2026-12-08T02:00:00Z'),
+         ('rp_3', 'existing-dupe', 'UI/UX Duplicate', '["ui/ux"]', '["UI/UX"]', '', 'pending', '{}', 'user-2', 'guild-1', '2026-12-08T03:00:00Z')`,
+      )
+      .run();
+
+    await db
+      .prepare("UPDATE role_proposals SET slug = 'ui-ux-design' WHERE id = 'rp_3'")
+      .run();
+
+    expect(await countUserPendingRoleProposals(db, "user-1")).toBe(2);
+    expect(await countUserPendingRoleProposals(db, "user-2")).toBe(1);
+
+    const pendingList = await getPendingRoleProposals(db);
+    expect(pendingList).toHaveLength(3);
+
+    // Collision with existing role slug leaves proposal pending
+    const slugCollision = await approveRoleProposalById(db, "rp_3", "owner-1", 55);
+    expect(slugCollision.outcome).toBe("slug_exists");
+
+    // Atomic approve creates active role with priority 55 and marks proposal approved
+    const approved = await approveRoleProposalById(db, "rp_1", "owner-1", 55);
+    expect(approved.outcome).toBe("approved");
+
+    const approvedRole = await db
+      .prepare("SELECT slug, is_active, sort_order, priority FROM roles WHERE slug = 'data-engineer'")
+      .first<{ slug: string; is_active: number; sort_order: number; priority: number }>();
+    expect(approvedRole).toEqual({
+      slug: "data-engineer",
+      is_active: 1,
+      sort_order: 2,
+      priority: 55,
+    });
+
+    // Double-click approve must be idempotent without duplicating or throwing
+    const approvedAgain = await approveRoleProposalById(db, "rp_1", "owner-1", 55);
+    expect(approvedAgain.outcome).toBe("already_reviewed");
+
+    // Reject flow + idempotency
+    const rejected = await rejectRoleProposalById(db, "rp_2", "owner-1");
+    expect(rejected.outcome).toBe("rejected");
+    const rejectedAgain = await rejectRoleProposalById(db, "rp_2", "owner-1");
+    expect(rejectedAgain.outcome).toBe("already_reviewed");
+
+    // Update priority & toggle active state
+    expect(await updateRolePriority(db, "data-engineer", 35)).toBe(true);
+    expect(await updateRolePriority(db, "nonexistent", 10)).toBe(false);
+
+    const toggledOff = await toggleRoleActive(db, "data-engineer");
+    expect(toggledOff.outcome).toBe("updated");
+    if (toggledOff.outcome === "updated") {
+      expect(toggledOff.role.is_active).toBe(0);
+    }
+
+    const allRoles = await getAllRoles(db);
+    expect(allRoles.map((r) => ({ slug: r.slug, priority: r.priority, is_active: r.is_active }))).toEqual([
+      { slug: "ui-ux-design", priority: 20, is_active: 1 },
+      { slug: "data-engineer", priority: 35, is_active: 0 },
+    ]);
   });
 });

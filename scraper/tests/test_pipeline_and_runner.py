@@ -199,8 +199,17 @@ def test_cli_mode_seed_loads_yaml_and_posts_worker_schema(monkeypatch):
 
     assert [r["slug"] for r in payload["roles"]] == [r["slug"] for r in expected_roles]
     for role in payload["roles"]:
-        assert set(role.keys()) == {"slug", "display_name", "keywords", "exclude_keywords", "queries", "sort_order"}
+        assert set(role.keys()) == {
+            "slug",
+            "display_name",
+            "keywords",
+            "exclude_keywords",
+            "queries",
+            "sort_order",
+            "priority",
+        }
         assert isinstance(role["sort_order"], int)
+        assert isinstance(role["priority"], int)
 
     assert len(payload["sources"]) == len(expected_sources)
     for src in payload["sources"]:
@@ -712,3 +721,109 @@ def test_task9_assets_and_security_hygiene():
         src_text = py_file.read_text(encoding="utf-8")
         assert "StealthyFetcher" not in src_text
         assert "StealthySession" not in src_text
+
+
+def test_discover_enrich_and_ingest_assigns_single_most_specific_role(monkeypatch):
+    from src import cli
+    from src.client import WorkerClient
+    from src.models import RawJob
+
+    ingested: list[dict] = []
+
+    def worker_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        if request.url.path == "/api/internal/ingest":
+            ingested.append(body)
+            return httpx.Response(200, json={"inserted_jobs": len(body["jobs"]), "dedup_skipped": 0, "announced_guilds": 0})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        cli.sources,
+        "run_sources",
+        lambda *args, **kwargs: (
+            [
+                RawJob(
+                    job_id="gh-1",
+                    source="greenhouse:acme",
+                    company="Acme",
+                    title="Full Stack Web Developer",
+                    location="Jakarta, Indonesia",
+                    description="Requirements: 2+ years React & Node",
+                    url="https://boards.greenhouse.io/acme/jobs/1",
+                    date_posted="2026-12-02",
+                    region="indonesia",
+                ),
+                RawJob(
+                    job_id="gh-2",
+                    source="greenhouse:acme",
+                    company="Beta",
+                    title="Software Engineer",
+                    location="Jakarta, Indonesia",
+                    description="Requirements: 2+ years Python",
+                    url="https://boards.greenhouse.io/acme/jobs/2",
+                    date_posted="2026-12-02",
+                    region="indonesia",
+                ),
+            ],
+            [{"source_name": "greenhouse:acme", "tier": 1, "status": "ok", "count": 2}],
+        ),
+    )
+
+    roles_payload = [
+        {
+            "slug": "programmer",
+            "display_name": "Programmer",
+            "keywords": ["programmer", "software developer", "software engineer"],
+            "exclude_keywords": [],
+            "queries": ["Software Engineer"],
+            "sort_order": 10,
+            "priority": 90,
+        },
+        {
+            "slug": "web-dev",
+            "display_name": "Web Developer",
+            "keywords": ["web developer"],
+            "exclude_keywords": [],
+            "queries": ["Web Developer"],
+            "sort_order": 9,
+            "priority": 60,
+        },
+        {
+            "slug": "full-stack",
+            "display_name": "Full Stack",
+            "keywords": ["full stack", "full stack web developer"],
+            "exclude_keywords": [],
+            "queries": ["Full Stack Developer"],
+            "sort_order": 6,
+            "priority": 40,
+        },
+    ]
+
+    wc = WorkerClient(
+        "https://worker.example",
+        "token",
+        client=httpx.Client(transport=httpx.MockTransport(worker_handler)),
+    )
+    cli.discover_enrich_and_ingest(
+        wc,
+        sources_list=[],
+        raw_roles=roles_payload,
+        raw_seen_hashes=set(),
+        run_date=date(2026, 12, 3),
+        run_mode="cloud",
+        cap=20,
+    )
+
+    assert len(ingested) == 1
+    jobs = ingested[0]["jobs"]
+    assert [(j["title"], j["role_slug"]) for j in jobs] == [
+        ("Software Engineer", "programmer"),
+        ("Full Stack Web Developer", "full-stack"),
+    ]
+    logs_by_role = {l["role_slug"]: l for l in ingested[0]["source_logs"]}
+    assert logs_by_role["full-stack"]["raw_fetched"] == 2
+    assert logs_by_role["full-stack"]["matched_role"] == 1
+    assert logs_by_role["web-dev"]["raw_fetched"] == 2
+    assert logs_by_role["web-dev"]["matched_role"] == 0
+    assert logs_by_role["programmer"]["raw_fetched"] == 2
+    assert logs_by_role["programmer"]["matched_role"] == 1

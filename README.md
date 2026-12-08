@@ -91,7 +91,7 @@ Klik **Save Changes** (Discord akan langsung memverifikasi signature Ed25519 via
 
 ### 4. Register Slash Commands & Setup Server Channels
 
-Daftarkan seluruh slash commands (`/loker`, `/saved`, `/sources`, `/upload-loker`, `/setup-channel`, `/admin-sources`, `/admin-delete-job`):
+Daftarkan seluruh 9 slash commands (`/loker`, `/saved`, `/sources`, `/upload-loker`, `/ajukan-role`, `/setup-channel`, `/admin-sources`, `/admin-roles`, `/admin-delete-job`):
 
 ```powershell
 # PowerShell (isi DISCORD_GUILD_ID jika ingin instant update ke 1 server saat testing; kosongkan untuk global)
@@ -122,7 +122,7 @@ WORKER_BASE_URL=https://job-radar-discord.<subdomain>.workers.dev
 INTERNAL_API_TOKEN=<same-random-secret-as-worker>
 ```
 
-Jalankan seed awal untuk mengisi `roles` (`scraper/config/roles.yaml`) dan `sources_registry` (`scraper/config/seed_sources.yaml`) ke D1:
+Jalankan seed untuk mengisi 10 role (`scraper/config/roles.yaml`) dan `sources_registry` (`scraper/config/seed_sources.yaml`) ke D1:
 
 ```powershell
 Set-Location scraper

@@ -277,6 +277,8 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
         keywords: ["ui/ux", "product designer"],
         exclude_keywords: ["software engineer"],
         queries: ["UI UX Designer Indonesia"],
+        sort_order: 1,
+        priority: 50,
       },
       {
         slug: "business-analyst",
@@ -284,6 +286,8 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
         keywords: ["business analyst"],
         exclude_keywords: ["system analyst"],
         queries: ["Business Analyst Indonesia"],
+        sort_order: 2,
+        priority: 50,
       },
     ]);
     // Only active sources (2 of 3) are returned
@@ -1241,5 +1245,103 @@ describe("Internal Scraper API (/api/internal/*) & Cron Triggers", () => {
       .prepare("SELECT newly_added FROM daily_source_logs WHERE run_date = '2026-12-03' AND source_name = 'greenhouse:capco'")
       .first<{ newly_added: number }>();
     expect(logRow?.newly_added).toBe(20);
+  });
+
+  it("seed stores priority on new roles, preserves admin is_active & priority overrides on re-seed, and sources/pending-catchup return priority", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db);
+
+    const res1 = await handleInternalRequest(
+      authedRequest("/api/internal/seed", {
+        method: "POST",
+        body: JSON.stringify({
+          roles: [
+            {
+              slug: "android-engineer",
+              display_name: "Android Engineer",
+              keywords: ["android engineer"],
+              exclude_keywords: [],
+              queries: ["Android Engineer"],
+              sort_order: 3,
+              priority: 10,
+            },
+          ],
+          sources: [],
+        }),
+      }),
+      env,
+    );
+    expect(res1.status).toBe(200);
+
+    // Simulate admin overriding is_active = 0 and priority = 15
+    await db
+      .prepare("UPDATE roles SET is_active = 0, priority = 15 WHERE slug = 'android-engineer'")
+      .run();
+
+    // Re-seed should update keywords/display_name/sort_order without overwriting is_active or priority
+    const res2 = await handleInternalRequest(
+      authedRequest("/api/internal/seed", {
+        method: "POST",
+        body: JSON.stringify({
+          roles: [
+            {
+              slug: "android-engineer",
+              display_name: "Android Engineer (Updated)",
+              keywords: ["android engineer", "kotlin android"],
+              exclude_keywords: [],
+              queries: ["Android Engineer"],
+              sort_order: 5,
+              priority: 10,
+            },
+            {
+              slug: "devops",
+              display_name: "DevOps",
+              keywords: ["devops engineer"],
+              exclude_keywords: [],
+              queries: ["DevOps Engineer"],
+              sort_order: 6,
+              priority: 30,
+            },
+          ],
+          sources: [],
+        }),
+      }),
+      env,
+    );
+    expect(res2.status).toBe(200);
+
+    const row = await db
+      .prepare("SELECT display_name, is_active, priority, sort_order FROM roles WHERE slug = 'android-engineer'")
+      .first<{ display_name: string; is_active: number; priority: number; sort_order: number }>();
+    expect(row).toEqual({
+      display_name: "Android Engineer (Updated)",
+      is_active: 0,
+      priority: 15,
+      sort_order: 5,
+    });
+
+    const sourcesRes = await handleInternalRequest(
+      authedRequest("/api/internal/sources?date=2026-12-08", { method: "GET" }),
+      env,
+    );
+    const sourcesBody = (await sourcesRes.json()) as { roles: Array<{ slug: string; priority: number; sort_order: number }> };
+    expect(sourcesBody.roles).toEqual([
+      {
+        slug: "devops",
+        display_name: "DevOps",
+        keywords: ["devops engineer"],
+        exclude_keywords: [],
+        queries: ["DevOps Engineer"],
+        sort_order: 6,
+        priority: 30,
+      },
+    ]);
+
+    const catchupRes = await handleInternalRequest(
+      authedRequest("/api/internal/pending-catchup?date=2026-12-08", { method: "GET" }),
+      env,
+    );
+    const catchupBody = (await catchupRes.json()) as { roles: Array<{ slug: string; priority: number; sort_order: number }> };
+    expect(catchupBody.roles).toEqual(sourcesBody.roles);
   });
 });

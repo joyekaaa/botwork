@@ -60,6 +60,7 @@ interface SeedRoleInput {
   exclude_keywords: string[];
   queries: string[];
   sort_order: number;
+  priority: number;
 }
 
 interface SeedSourceInput {
@@ -112,6 +113,8 @@ interface ApiRole {
   keywords: string[];
   exclude_keywords: string[];
   queries: string[];
+  sort_order: number;
+  priority: number;
 }
 
 interface ApiSource {
@@ -260,6 +263,8 @@ function formatRoles(rows: RoleRow[]): ApiRole[] {
     keywords: safeParseJson<string[]>(row.keywords_json, []),
     exclude_keywords: safeParseJson<string[]>(row.exclude_keywords_json, []),
     queries: safeParseJson<string[]>(row.queries_json, []),
+    sort_order: Number(row.sort_order ?? 0),
+    priority: Number(row.priority ?? 50),
   }));
 }
 
@@ -285,10 +290,10 @@ async function loadActiveSnapshot(
 }> {
   const baseStatements = [
     db.prepare(
-      `SELECT slug, display_name, keywords_json, exclude_keywords_json, queries_json, is_active, sort_order
+      `SELECT slug, display_name, keywords_json, exclude_keywords_json, queries_json, is_active, sort_order, priority
        FROM roles
        WHERE is_active = 1
-       ORDER BY sort_order ASC, slug ASC`,
+       ORDER BY priority ASC, sort_order ASC, slug ASC`,
     ),
     db.prepare(
       `SELECT id, adapter, slug_or_key, display_name, tier, config_json, is_active, added_by, created_at
@@ -338,6 +343,7 @@ function parseSeedBody(raw: unknown): { roles: SeedRoleInput[]; sources: SeedSou
         item.sort_order === undefined
           ? 0
           : toNullableInt(item.sort_order, `roles[${idx}].sort_order`) ?? 0,
+      priority: toNonNegInt(item.priority, 50),
     };
   });
 
@@ -757,14 +763,13 @@ async function handleSeed(req: Request, db: D1Database): Promise<Response> {
       db
         .prepare(
           `INSERT INTO roles (
-             slug, display_name, keywords_json, exclude_keywords_json, queries_json, is_active, sort_order
-           ) VALUES (?, ?, ?, ?, ?, 1, ?)
+             slug, display_name, keywords_json, exclude_keywords_json, queries_json, is_active, sort_order, priority
+           ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
            ON CONFLICT(slug) DO UPDATE SET
              display_name = excluded.display_name,
              keywords_json = excluded.keywords_json,
              exclude_keywords_json = excluded.exclude_keywords_json,
              queries_json = excluded.queries_json,
-             is_active = excluded.is_active,
              sort_order = excluded.sort_order`,
         )
         .bind(
@@ -774,6 +779,7 @@ async function handleSeed(req: Request, db: D1Database): Promise<Response> {
           JSON.stringify(role.exclude_keywords),
           JSON.stringify(role.queries),
           role.sort_order,
+          role.priority,
         ),
     );
   }

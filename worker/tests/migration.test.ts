@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTestD1 } from "./helpers/d1-sqlite";
 
-describe("0001_initial D1 migration", () => {
-  it("creates all 10 tables and 4 composite idx_jobs_approved_* indexes", async () => {
+describe("0001_initial + 0002_role_priority_and_proposals D1 migrations", () => {
+  it("creates all 11 tables and 4 composite idx_jobs_approved_* indexes", async () => {
     const db = createTestD1();
 
     const tablesRes = await db
@@ -17,6 +19,7 @@ describe("0001_initial D1 migration", () => {
       "daily_source_logs",
       "guilds",
       "jobs",
+      "role_proposals",
       "roles",
       "seen_fingerprints",
       "source_candidates",
@@ -265,5 +268,82 @@ describe("0001_initial D1 migration", () => {
       .bind("guild-2")
       .first();
     expect(rolledBack).toBeNull();
+  });
+
+  it("0002 migration backfills priority on legacy roles, sets default 50, and enforces role_proposals constraints", async () => {
+    const mig0001Path = resolve(__dirname, "../migrations/0001_initial.sql");
+    const mig0002Path = resolve(__dirname, "../migrations/0002_role_priority_and_proposals.sql");
+    const db = createTestD1(mig0001Path);
+
+    await db.batch([
+      db
+        .prepare("INSERT INTO roles (slug, display_name, keywords_json) VALUES (?, ?, '[]')")
+        .bind("ui-ux-design", "UI/UX & Product Design"),
+      db
+        .prepare("INSERT INTO roles (slug, display_name, keywords_json) VALUES (?, ?, '[]')")
+        .bind("business-analyst", "Business Analyst"),
+      db
+        .prepare("INSERT INTO roles (slug, display_name, keywords_json) VALUES (?, ?, '[]')")
+        .bind("custom-role", "Custom Role"),
+    ]);
+
+    await db.exec(readFileSync(mig0002Path, "utf8"));
+
+    const roleRows = await db
+      .prepare("SELECT slug, priority FROM roles ORDER BY slug ASC")
+      .all<{ slug: string; priority: number }>();
+    expect(roleRows.results).toEqual([
+      { slug: "business-analyst", priority: 20 },
+      { slug: "custom-role", priority: 50 },
+      { slug: "ui-ux-design", priority: 20 },
+    ]);
+
+    await db
+      .prepare(
+        `INSERT INTO role_proposals (
+           id, slug, display_name, keywords_json, queries_json, status, submitted_by_discord_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind("rp_1", "data-engineer", "Data Engineer", '["data engineer"]', '["Data Engineer"]', "pending", "user-1")
+      .run();
+
+    // Partial unique index rejects duplicate pending slug
+    await expect(
+      db
+        .prepare(
+          `INSERT INTO role_proposals (
+             id, slug, display_name, keywords_json, queries_json, status, submitted_by_discord_id
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind("rp_2", "data-engineer", "Data Engineer", '["data engineer"]', '["Data Engineer"]', "pending", "user-2")
+        .run(),
+    ).rejects.toThrow();
+
+    // Rejected status is allowed and permits re-proposing the same slug later
+    await db
+      .prepare("UPDATE role_proposals SET status = 'rejected' WHERE id = 'rp_1'")
+      .run();
+
+    const repropose = await db
+      .prepare(
+        `INSERT INTO role_proposals (
+           id, slug, display_name, keywords_json, queries_json, status, submitted_by_discord_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind("rp_3", "data-engineer", "Data Engineer", '["data engineer"]', '["Data Engineer"]', "pending", "user-2")
+      .run();
+    expect(repropose.success).toBe(true);
+
+    // CHECK(status IN ('pending','approved','rejected')) rejects invalid status
+    await expect(
+      db
+        .prepare(
+          `INSERT INTO role_proposals (
+             id, slug, display_name, keywords_json, queries_json, status, submitted_by_discord_id
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind("rp_4", "other", "Other Role", '["other role"]', '["Other Role"]', "archived", "user-3")
+        .run(),
+    ).rejects.toThrow();
   });
 });

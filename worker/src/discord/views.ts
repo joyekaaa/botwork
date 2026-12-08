@@ -2,6 +2,7 @@ import type { DailyAnnouncementSummary } from "../api/internal";
 import type {
   EmploymentType,
   JobRow,
+  RoleProposalRow,
   RoleRow,
   SourceCandidateRow,
   SourceLogRow,
@@ -787,7 +788,7 @@ export function buildSourcesMessage(opts: {
   let budget = 5500 - title.length - clampedDesc.length;
   const fields: DiscordEmbedField[] = [];
 
-  for (const entry of opts.roleLogs.slice(0, 10)) {
+  for (const entry of opts.roleLogs.slice(0, 25)) {
     const name = truncateText(`${entry.roleDisplayName} (${entry.roleSlug})`, 256);
     const value = formatSourceLogsSummary(entry.logs);
     const needed = name.length + value.length;
@@ -1074,6 +1075,69 @@ export function buildDmJobsPayload(jobs: JobRow[], header: string): DiscordMessa
         title: truncateText(header, 256),
         description: truncateText(lines || "Tidak ada lowongan.", 4096),
         color: ACCENT_COLOR,
+      },
+    ],
+  };
+}
+
+export function buildRoleProposalApprovalCard(opts: {
+  proposal: RoleProposalRow;
+  marketSummary: string;
+  decisionText?: string;
+}): DiscordMessagePayload {
+  let keywords: string[] = [];
+  try {
+    const parsed = JSON.parse(opts.proposal.keywords_json) as unknown;
+    if (Array.isArray(parsed)) {
+      keywords = parsed.filter((x): x is string => typeof x === "string");
+    }
+  } catch {
+    keywords = [];
+  }
+
+  const lines = [
+    `**Nama:** ${opts.proposal.display_name} (\`${opts.proposal.slug}\`)`,
+    `**Kata Kunci:** ${keywords.join(", ") || "-"}`,
+    `**Cek Pasar:** ${opts.marketSummary}`,
+    `**Pengaju:** <@${opts.proposal.submitted_by_discord_id}> | **Guild:** ${opts.proposal.guild_id || "-"} | **Prioritas Default:** 55`,
+  ];
+
+  if (opts.proposal.notes) {
+    lines.push("", `**Catatan:** ${truncateText(opts.proposal.notes, 500)}`);
+  }
+
+  if (opts.decisionText) {
+    lines.push("", `**Keputusan:** ${opts.decisionText}`);
+  }
+
+  const disabled = Boolean(opts.decisionText);
+  return {
+    embeds: [
+      {
+        title: `Moderasi Usulan Role · ${opts.proposal.id}`,
+        description: truncateText(lines.join("\n"), 4096),
+        color: ACCENT_COLOR,
+      },
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 2,
+            style: 3,
+            label: "Approve Role",
+            custom_id: `adm_approve_role:${opts.proposal.id}`,
+            disabled,
+          },
+          {
+            type: 2,
+            style: 4,
+            label: "Tolak Role",
+            custom_id: `adm_reject_role:${opts.proposal.id}`,
+            disabled,
+          },
+        ],
       },
     ],
   };

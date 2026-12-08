@@ -104,6 +104,7 @@ def load_seed_payload(
                 "exclude_keywords": [str(k) for k in (entry.get("exclude_keywords") or [])],
                 "queries": [str(q) for q in (entry.get("queries") or [])],
                 "sort_order": int(idx if entry.get("sort_order") is None else entry["sort_order"]),
+                "priority": int(50 if entry.get("priority") is None else entry["priority"]),
             }
         )
 
@@ -141,7 +142,8 @@ def parse_role_configs(raw_roles: list[dict[str, Any]]) -> list[RoleConfig]:
                 keywords=[str(k) for k in (item.get("keywords") or [])],
                 exclude_keywords=[str(k) for k in (item.get("exclude_keywords") or [])],
                 queries=[str(q) for q in (item.get("queries") or [])],
-                sort_order=int(item.get("sort_order", idx)),
+                sort_order=int(idx if item.get("sort_order") is None else item["sort_order"]),
+                priority=int(50 if item.get("priority") is None else item["priority"]),
             )
         )
     return parsed
@@ -177,17 +179,24 @@ def discover_enrich_and_ingest(
         now_utc=now_utc,
     )
 
+    raw_counts_by_source: dict[str, int] = {}
+    for job in raw_jobs:
+        raw_counts_by_source[job.source] = raw_counts_by_source.get(job.source, 0) + 1
+
+    assigned_by_role = enricher.assign_roles(raw_jobs, role_configs)
+
     jobs_payload: list[dict[str, Any]] = []
     logs_payload: list[dict[str, Any]] = []
     for role in role_configs:
         selected, logs_by_src = enricher.enrich_and_select_for_role(
-            raw_jobs,
+            assigned_by_role.get(role.slug, []),
             role,
             seen_hashes,
             today=run_date,
             cap=cap,
             max_per_company=max_per_company,
             source_stats=source_stats,
+            raw_counts_by_source=raw_counts_by_source,
         )
         jobs_payload.extend(job.to_ingest_dict() for job in selected)
         logs_payload.extend(log.to_ingest_dict() for log in logs_by_src.values())

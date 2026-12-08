@@ -1,11 +1,11 @@
 /// <reference types="node" />
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const CURRENT_DIR = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_MIGRATION_PATH = resolve(CURRENT_DIR, "../../migrations/0001_initial.sql");
+const MIGRATIONS_DIR = resolve(CURRENT_DIR, "../../migrations");
 
 function toSqlValue(value: unknown): SQLInputValue {
   if (value === undefined || value === null) return null;
@@ -177,9 +177,18 @@ class SqliteD1Database implements D1Database {
   }
 }
 
-export function createTestD1(migrationPath: string = DEFAULT_MIGRATION_PATH): D1Database {
+export function createTestD1(migrationPath?: string): D1Database {
   const sqlite = new DatabaseSync(":memory:");
-  const migrationSql = readFileSync(migrationPath, "utf8");
-  sqlite.exec(migrationSql);
+  if (migrationPath !== undefined) {
+    const migrationSql = readFileSync(migrationPath, "utf8");
+    sqlite.exec(migrationSql);
+  } else {
+    const files = readdirSync(MIGRATIONS_DIR)
+      .filter((f) => f.endsWith(".sql"))
+      .sort((a, b) => a.localeCompare(b));
+    for (const file of files) {
+      sqlite.exec(readFileSync(resolve(MIGRATIONS_DIR, file), "utf8"));
+    }
+  }
   return new SqliteD1Database(sqlite);
 }

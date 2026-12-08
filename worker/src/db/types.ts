@@ -3,6 +3,7 @@ export type EmploymentType = "full_time" | "contract" | "freelance" | "internshi
 export type Seniority = "intern" | "junior" | "mid" | "senior" | "lead_plus" | "unknown";
 export type IngestMode = "cloud" | "local_catchup" | "manual";
 export type ApprovalStatus = "approved" | "pending" | "rejected" | "draft";
+export type RoleProposalStatus = "pending" | "approved" | "rejected";
 export type SourceCandidateStatus = "pending" | "approved" | "rejected";
 export type SourceLogStatus = "ok" | "blocked" | "timeout" | "error" | "ok_local_catchup";
 export type BookmarkStatus = "saved" | "applied" | "interview" | "rejected";
@@ -27,6 +28,23 @@ export interface RoleRow {
   queries_json: string;
   is_active: number;
   sort_order: number;
+  priority: number;
+}
+
+export interface RoleProposalRow {
+  id: string;
+  slug: string;
+  display_name: string;
+  keywords_json: string;
+  queries_json: string;
+  notes: string;
+  status: RoleProposalStatus;
+  market_check_json: string;
+  submitted_by_discord_id: string;
+  guild_id: string;
+  reviewed_by_discord_id: string | null;
+  reviewed_at: string | null;
+  created_at: string;
 }
 
 export interface SourceRegistryRow {

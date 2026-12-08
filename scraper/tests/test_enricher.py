@@ -10,6 +10,7 @@ from src.dedup import (
     normalize_url,
 )
 from src.enricher import (
+    assign_roles,
     detect_employment_type,
     detect_seniority,
     detect_work_mode,
@@ -36,6 +37,7 @@ def make_role(slug: str = "ui-ux-design") -> RoleConfig:
                 exclude_keywords=entry.get("exclude_keywords", []),
                 queries=entry.get("queries", []),
                 sort_order=entry.get("sort_order", 0),
+                priority=entry.get("priority", 50),
             )
     raise ValueError(f"Unknown role slug: {slug}")
 
@@ -72,12 +74,27 @@ def test_seed_configs_sanitized_and_complete():
 
     roles_cfg = yaml.safe_load(roles_raw)["roles"]
     by_slug = {r["slug"]: r for r in roles_cfg}
-    assert set(by_slug.keys()) == {"ui-ux-design", "business-analyst"}
+    expected_priorities = {
+        "ui-ux-design": 20,
+        "business-analyst": 20,
+        "android-engineer": 10,
+        "mobile-engineer": 20,
+        "devops": 30,
+        "full-stack": 40,
+        "front-end": 50,
+        "back-end": 50,
+        "web-dev": 60,
+        "programmer": 90,
+    }
+    assert set(by_slug.keys()) == set(expected_priorities.keys())
+    for slug, expected_prio in expected_priorities.items():
+        assert by_slug[slug]["priority"] == expected_prio
     assert len(by_slug["ui-ux-design"]["keywords"]) == 14
     assert len(by_slug["business-analyst"]["keywords"]) == 5
     assert "system analyst" in by_slug["business-analyst"]["exclude_keywords"]
     assert "senior" not in by_slug["business-analyst"]["exclude_keywords"]
     assert "intern" not in by_slug["business-analyst"]["exclude_keywords"]
+    assert by_slug["programmer"]["keywords"] == ["programmer", "software developer", "software engineer"]
 
     sources_cfg = yaml.safe_load(sources_raw)["sources"]
     keys = {(s["adapter"], s["slug_or_key"]): s for s in sources_cfg}
@@ -646,3 +663,59 @@ def test_fx_salary_rejects_perk_stipends_and_unintervaled_small_amounts():
         est_idr, sal_disp = parse_salary(make_raw_job(location="Remote - Worldwide", is_remote=True, description=desc))
         assert est_idr == expected_idr, f"Failed for {desc!r}: got {est_idr} ({sal_disp})"
         assert sal_disp.startswith(expected_prefix), f"Failed display for {desc!r}: got {sal_disp}"
+
+
+def test_assign_roles_assigns_single_most_specific_role_with_deterministic_ties():
+    roles_data = yaml.safe_load((CONFIG_DIR / "roles.yaml").read_text(encoding="utf-8"))["roles"]
+    roles = [make_role(entry["slug"]) for entry in roles_data]
+
+    samples = [
+        ("job-fs", "Full Stack Web Developer", "full-stack"),
+        ("job-android", "Senior Android Mobile Developer", "android-engineer"),
+        ("job-ios", "Mobile Developer (iOS)", "mobile-engineer"),
+        ("job-devops", "DevOps / Site Reliability Engineer", "devops"),
+        ("job-fe", "Frontend Software Engineer", "front-end"),
+        ("job-be", "Backend Software Engineer", "back-end"),
+        ("job-web", "WordPress Web Developer", "web-dev"),
+        ("job-prog", "Software Engineer", "programmer"),
+        ("job-tie-sort", "Frontend & Backend Developer", "front-end"),
+        ("job-none", "Senior Accountant", None),
+    ]
+    raw_jobs = [
+        make_raw_job(job_id=jid, title=title, url=f"https://example.com/{jid}")
+        for jid, title, _ in samples
+    ]
+
+    assigned = assign_roles(raw_jobs, roles)
+
+    found_roles: dict[str, list[str]] = {jid: [] for jid, _, _ in samples}
+    for role_slug, bucket in assigned.items():
+        for job in bucket:
+            found_roles[job.job_id].append(role_slug)
+
+    for jid, title, expected_role in samples:
+        if expected_role is None:
+            assert found_roles[jid] == [], f"{title} should not match any role, got {found_roles[jid]}"
+        else:
+            assert found_roles[jid] == [expected_role], f"{title}: expected [{expected_role}], got {found_roles[jid]}"
+
+    # Equal (priority, sort_order) tie-break falls back to smallest slug lexicographically
+    role_b = RoleConfig(slug="zeta-role", display_name="Zeta", keywords=["special dev"], sort_order=5, priority=50)
+    role_a = RoleConfig(slug="alpha-role", display_name="Alpha", keywords=["special dev"], sort_order=5, priority=50)
+    tie_job = make_raw_job(job_id="tie-1", title="Special Dev", url="https://example.com/tie")
+    tie_assigned = assign_roles([tie_job], [role_b, role_a])
+    assert [j.job_id for j in tie_assigned["alpha-role"]] == ["tie-1"]
+    assert tie_assigned["zeta-role"] == []
+
+    # enrich_and_select_for_role preserves total raw_fetched when given raw_counts_by_source
+    fe_role = make_role("front-end")
+    selected, logs = enrich_and_select_for_role(
+        assigned["front-end"],
+        fe_role,
+        seen_hashes=set(),
+        today=TODAY,
+        raw_counts_by_source={"greenhouse:xendit": len(raw_jobs)},
+    )
+    assert len(selected) == len(assigned["front-end"])
+    assert logs["greenhouse:xendit"].raw_fetched == len(raw_jobs)
+    assert logs["greenhouse:xendit"].matched_role == len(assigned["front-end"])

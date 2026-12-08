@@ -1,15 +1,27 @@
 import { analyzeSubmittedJobUrl, validatePublicHttpsUrl } from "../api/analyzer";
 import {
+  DEFAULT_PROPOSAL_PRIORITY,
+  checkRoleMarketAvailability,
+  formatMarketCheckSummary,
+  validateRoleProposalStatic,
+} from "../api/role-validator";
+import {
+  countUserPendingRoleProposals,
   getActiveRoles,
+  getAllRoles,
   getLatestRunDate,
   getOrInitFilterState,
+  getPendingRoleProposals,
   getSourceLogsForRole,
   getUserBookmarks,
   queryFilteredJobs,
   todayWibIso,
+  toggleRoleActive,
+  updateRolePriority,
 } from "../db/queries";
 import type {
   JobRow,
+  RoleProposalRow,
   SourceCandidateRow,
   SourceLogRow,
   SourceRegistryRow,
@@ -27,6 +39,7 @@ import {
   EPHEMERAL_FLAG,
   buildAdminApprovalCard,
   buildDmJobsPayload,
+  buildRoleProposalApprovalCard,
   buildSavedMessage,
   buildSourcesMessage,
   buildStateAMessage,
@@ -122,6 +135,30 @@ export const DISCORD_COMMANDS: DiscordSlashCommandDefinition[] = [
     ],
   },
   {
+    name: "ajukan-role",
+    description: "Usulkan job role baru (dicek otomatis lalu menunggu approval admin)",
+    options: [
+      {
+        name: "nama",
+        description: "Nama job role (contoh: Data Engineer)",
+        type: 3,
+        required: true,
+      },
+      {
+        name: "kata_kunci",
+        description: "1-5 kata kunci pencarian dipisah koma (contoh: data engineer, etl developer)",
+        type: 3,
+        required: true,
+      },
+      {
+        name: "catatan",
+        description: "Catatan tambahan untuk admin (opsional)",
+        type: 3,
+        required: false,
+      },
+    ],
+  },
+  {
     name: "setup-channel",
     description: "Daftarkan server dan atur channel pengumuman/admin (Owner)",
     options: [
@@ -166,6 +203,36 @@ export const DISCORD_COMMANDS: DiscordSlashCommandDefinition[] = [
       {
         name: "id",
         description: "ID kandidat sumber (approve/reject) atau ID sumber (toggle)",
+        type: 4,
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "admin-roles",
+    description: "Kelola job role aktif dan prioritas penugasan (Owner)",
+    options: [
+      {
+        name: "action",
+        description: "Aksi pengelolaan role",
+        type: 3,
+        required: true,
+        choices: [
+          { name: "list", value: "list" },
+          { name: "priority", value: "priority" },
+          { name: "toggle", value: "toggle" },
+        ],
+      },
+      {
+        name: "slug",
+        description: "Slug role target (untuk aksi priority atau toggle)",
+        type: 3,
+        required: false,
+        autocomplete: true,
+      },
+      {
+        name: "priority",
+        description: "Nilai prioritas 1-999 (kecil = lebih spesifik)",
         type: 4,
         required: false,
       },
@@ -298,6 +365,39 @@ async function generateUniqueShortJobId(db: D1Database): Promise<string> {
     if (!existing) return id;
   }
   throw new Error("Failed to generate unique short job ID");
+}
+
+async function generateUniqueRoleProposalId(db: D1Database): Promise<string> {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const bytes = crypto.getRandomValues(new Uint8Array(4));
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const id = `rp_${hex}`;
+    const existing = await db.prepare("SELECT 1 AS found FROM role_proposals WHERE id = ?").bind(id).first();
+    if (!existing) return id;
+  }
+  throw new Error("Failed to generate unique role proposal ID");
+}
+
+export async function postAdminApprovalForRoleProposal(
+  env: Env,
+  proposal: RoleProposalRow,
+  marketSummary: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  const adminChannelId = await getAdminChannelId(env.DB);
+  if (!adminChannelId) return false;
+
+  const card = buildRoleProposalApprovalCard({ proposal, marketSummary });
+  try {
+    await sendChannelMessage(env, adminChannelId, card, fetchFn);
+    return true;
+  } catch (err) {
+    console.error(
+      `Failed to post Admin Approval card for role proposal ${proposal.id} to channel ${adminChannelId}:`,
+      err,
+    );
+    return false;
+  }
 }
 
 export async function openStateAResponse(
@@ -806,6 +906,315 @@ async function handleAdminSources(
   return ephemeralTextResponse(`Aksi tidak dikenali: ${action}`);
 }
 
+async function handleAdminRoles(
+  interaction: DiscordInteraction,
+  env: Env,
+): Promise<DiscordInteractionResponse> {
+  const userId = getUserId(interaction);
+  if (!isOwner(userId, env)) {
+    return ephemeralTextResponse("Hanya owner bot yang dapat mengelola role.");
+  }
+
+  const opts = interaction.data?.options;
+  const action = getStringOption(opts, "action");
+  const slug = getStringOption(opts, "slug").toLowerCase();
+  const priority = getIntOption(opts, "priority");
+
+  if (action === "list") {
+    const [roles, pending] = await Promise.all([
+      getAllRoles(env.DB),
+      getPendingRoleProposals(env.DB, 15),
+    ]);
+
+    const roleLines = roles.map(
+      (r) => `[P${r.priority}] ${r.display_name} (${r.slug}) · ${r.is_active === 1 ? "aktif" : "nonaktif"}`,
+    );
+    const pendingLines = pending.map(
+      (p) => `${p.id} · ${p.display_name} (${p.slug}) oleh <@${p.submitted_by_discord_id}>`,
+    );
+
+    return {
+      type: DiscordResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      data: {
+        flags: EPHEMERAL_FLAG,
+        embeds: [
+          {
+            title: "Admin Roles",
+            color: ACCENT_COLOR,
+            fields: [
+              {
+                name: "Daftar Role (urut prioritas)",
+                value: truncateText(roleLines.join("\n") || "Belum ada role.", 1024),
+              },
+              {
+                name: "Usulan Pending",
+                value: truncateText(pendingLines.join("\n") || "Tidak ada usulan pending.", 1024),
+              },
+            ],
+          },
+        ],
+      },
+    };
+  }
+
+  if (!slug) {
+    return ephemeralTextResponse(`Aksi "${action}" memerlukan parameter slug.`);
+  }
+
+  if (action === "priority") {
+    if (priority === null || priority < 1 || priority > 999) {
+      return ephemeralTextResponse("Nilai priority harus bilangan bulat antara 1 dan 999.");
+    }
+    const updated = await updateRolePriority(env.DB, slug, priority);
+    return ephemeralTextResponse(
+      updated
+        ? `Prioritas role \`${slug}\` diubah menjadi ${priority}.`
+        : `Role \`${slug}\` tidak ditemukan.`,
+    );
+  }
+
+  if (action === "toggle") {
+    const toggled = await toggleRoleActive(env.DB, slug);
+    if (toggled.outcome === "not_found") {
+      return ephemeralTextResponse(`Role \`${slug}\` tidak ditemukan.`);
+    }
+    if (toggled.outcome === "limit_reached") {
+      return ephemeralTextResponse("Tidak dapat mengaktifkan role baru: batas maksimal 25 role aktif tercapai.");
+    }
+    return ephemeralTextResponse(
+      `Role ${toggled.role.display_name} (\`${slug}\`) sekarang ${toggled.role.is_active === 1 ? "aktif" : "nonaktif"}.`,
+    );
+  }
+
+  return ephemeralTextResponse(`Aksi tidak dikenali: ${action}`);
+}
+
+async function processAjukanRole(
+  interaction: DiscordInteraction,
+  env: Env,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const appId = interaction.application_id || env.DISCORD_APPLICATION_ID;
+  const token = interaction.token || "";
+  const patch = (payload: DiscordMessagePayload) =>
+    patchOriginalInteractionResponse(appId, token, payload, fetchFn);
+
+  try {
+    const userId = getUserId(interaction);
+    const guildId = interaction.guild_id ?? "";
+    const opts = interaction.data?.options;
+
+    const rawName = getStringOption(opts, "nama");
+    const rawKeywords = getStringOption(opts, "kata_kunci");
+    const notes = truncateText(getStringOption(opts, "catatan"), 500);
+
+    const [existingRoles, pendingProposals, userPendingCount] = await Promise.all([
+      getAllRoles(env.DB),
+      getPendingRoleProposals(env.DB),
+      countUserPendingRoleProposals(env.DB, userId),
+    ]);
+
+    const staticRes = validateRoleProposalStatic(
+      { rawName, rawKeywords },
+      {
+        existingRoles,
+        pendingSlugs: new Set(pendingProposals.map((p) => p.slug)),
+        userPendingCount,
+      },
+    );
+
+    if (!staticRes.ok) {
+      await patch({
+        flags: EPHEMERAL_FLAG,
+        embeds: [
+          {
+            title: "Usulan Role Ditolak",
+            description: truncateText(
+              staticRes.reasons.map((r) => `- ${r}`).join("\n"),
+              4000,
+            ),
+            color: ACCENT_COLOR,
+          },
+        ],
+      });
+      return;
+    }
+
+    const marketRes = await checkRoleMarketAvailability(
+      staticRes.displayName,
+      staticRes.keywords,
+      fetchFn,
+    );
+    const marketSummary = formatMarketCheckSummary(marketRes);
+
+    if (!marketRes.passed) {
+      await patch({
+        flags: EPHEMERAL_FLAG,
+        embeds: [
+          {
+            title: "Usulan Role Ditolak",
+            description: truncateText(
+              [
+                `- ${marketRes.reason ?? "belum ada loker berjudul itu di sumber publik."}`,
+                `Hasil cek pasar: ${marketSummary}`,
+              ].join("\n"),
+              4000,
+            ),
+            color: ACCENT_COLOR,
+          },
+        ],
+      });
+      return;
+    }
+
+    const proposalId = await generateUniqueRoleProposalId(env.DB);
+    const now = nowUtcIso();
+    const keywordsJson = JSON.stringify(staticRes.keywords);
+    const queriesJson = JSON.stringify(staticRes.queries);
+    const marketJson = JSON.stringify(marketRes);
+    const ownerSubmission = isOwner(userId, env);
+
+    if (ownerSubmission) {
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO roles (
+             slug, display_name, keywords_json, exclude_keywords_json, queries_json,
+             is_active, sort_order, priority
+           ) VALUES (?, ?, ?, '[]', ?, 1, COALESCE((SELECT MAX(sort_order) FROM roles), 0) + 1, ?)`,
+        ).bind(
+          staticRes.slug,
+          staticRes.displayName,
+          keywordsJson,
+          queriesJson,
+          DEFAULT_PROPOSAL_PRIORITY,
+        ),
+        env.DB.prepare(
+          `INSERT INTO role_proposals (
+             id, slug, display_name, keywords_json, queries_json, notes, status,
+             market_check_json, submitted_by_discord_id, guild_id,
+             reviewed_by_discord_id, reviewed_at, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          proposalId,
+          staticRes.slug,
+          staticRes.displayName,
+          keywordsJson,
+          queriesJson,
+          notes,
+          marketJson,
+          userId,
+          guildId,
+          userId,
+          now,
+          now,
+        ),
+      ]);
+
+      await patch({
+        flags: EPHEMERAL_FLAG,
+        embeds: [
+          {
+            title: "Role Berhasil Ditambahkan",
+            description: truncateText(
+              [
+                `Role **${staticRes.displayName}** (\`${staticRes.slug}\`) langsung diaktifkan dengan prioritas ${DEFAULT_PROPOSAL_PRIORITY}.`,
+                `**Kata Kunci:** ${staticRes.keywords.join(", ")}`,
+                `**Cek Pasar:** ${marketSummary}`,
+                "Role sudah muncul di /loker dan akan terisi pada run 09:00 WIB berikutnya (atau jalankan workflow manual `--force`).",
+              ].join("\n"),
+              4000,
+            ),
+            color: ACCENT_COLOR,
+          },
+        ],
+      });
+      return;
+    }
+
+    try {
+      await env.DB.prepare(
+        `INSERT INTO role_proposals (
+           id, slug, display_name, keywords_json, queries_json, notes, status,
+           market_check_json, submitted_by_discord_id, guild_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+      )
+        .bind(
+          proposalId,
+          staticRes.slug,
+          staticRes.displayName,
+          keywordsJson,
+          queriesJson,
+          notes,
+          marketJson,
+          userId,
+          guildId,
+          now,
+        )
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/UNIQUE/i.test(msg)) {
+        await patch({
+          flags: EPHEMERAL_FLAG,
+          embeds: [
+            {
+              title: "Usulan Role Ditolak",
+              description: `- Usulan role \`${staticRes.slug}\` sedang menunggu persetujuan admin.`,
+              color: ACCENT_COLOR,
+            },
+          ],
+        });
+        return;
+      }
+      throw err;
+    }
+
+    const proposalRow = (await env.DB.prepare("SELECT * FROM role_proposals WHERE id = ? LIMIT 1")
+      .bind(proposalId)
+      .first<RoleProposalRow>())!;
+
+    const postedToAdmin = await postAdminApprovalForRoleProposal(
+      env,
+      proposalRow,
+      marketSummary,
+      fetchFn,
+    );
+
+    const lines = [
+      `Usulan role **${staticRes.displayName}** (\`${staticRes.slug}\`) lolos filter otomatis dan masuk antrean approval Admin.`,
+      `**ID:** ${proposalId} | **Status:** Menunggu persetujuan`,
+      `**Kata Kunci:** ${staticRes.keywords.join(", ")}`,
+      `**Cek Pasar:** ${marketSummary}`,
+    ];
+    if (!postedToAdmin) {
+      lines.push("Catatan: Tersimpan untuk review admin; notifikasi ke admin channel belum terkirim.");
+    }
+
+    await patch({
+      flags: EPHEMERAL_FLAG,
+      embeds: [
+        {
+          title: "Usulan Role Diterima",
+          description: truncateText(lines.join("\n"), 4000),
+          color: ACCENT_COLOR,
+        },
+      ],
+    });
+  } catch (err) {
+    console.error("Failed processing /ajukan-role:", err);
+    await patch({
+      flags: EPHEMERAL_FLAG,
+      embeds: [
+        {
+          title: "Gagal Memproses Usulan Role",
+          description: "Terjadi kesalahan saat memproses usulan role. Silakan coba lagi.",
+          color: ACCENT_COLOR,
+        },
+      ],
+    }).catch(() => {});
+  }
+}
+
 async function handleAdminDeleteJob(
   interaction: DiscordInteraction,
   env: Env,
@@ -1174,7 +1583,8 @@ export async function handleAutocomplete(
   interaction: DiscordInteraction,
   env: Env,
 ): Promise<DiscordInteractionResponse> {
-  const roles = await getActiveRoles(env.DB);
+  const isAdminRoles = interaction.data?.name === "admin-roles";
+  const roles = isAdminRoles ? await getAllRoles(env.DB) : await getActiveRoles(env.DB);
   const focused = interaction.data?.options?.find((o) => o.focused);
   const query = typeof focused?.value === "string" ? focused.value.trim().toLowerCase() : "";
 
@@ -1186,10 +1596,13 @@ export async function handleAutocomplete(
         r.display_name.toLowerCase().includes(query),
     )
     .slice(0, 25)
-    .map((r) => ({
-      name: truncateText(`${r.display_name} (${r.slug})`, 100),
-      value: r.slug,
-    }));
+    .map((r) => {
+      const inactiveTag = isAdminRoles && r.is_active !== 1 ? " [nonaktif]" : "";
+      return {
+        name: truncateText(`${r.display_name} (${r.slug})${inactiveTag}`, 100),
+        value: r.slug,
+      };
+    });
 
   return {
     type: DiscordResponseType.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT,
@@ -1223,10 +1636,18 @@ export async function handleSlashCommand(
         type: DiscordResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
         data: { flags: EPHEMERAL_FLAG },
       };
+    case "ajukan-role":
+      ctx.waitUntil(processAjukanRole(interaction, env, fetchFn));
+      return {
+        type: DiscordResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+        data: { flags: EPHEMERAL_FLAG },
+      };
     case "setup-channel":
       return handleSetupChannel(interaction, env);
     case "admin-sources":
       return handleAdminSources(interaction, env);
+    case "admin-roles":
+      return handleAdminRoles(interaction, env);
     case "admin-delete-job":
       return handleAdminDeleteJob(interaction, env);
     default:

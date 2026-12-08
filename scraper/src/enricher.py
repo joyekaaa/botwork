@@ -237,6 +237,20 @@ def matches_role(job: RawJob, role: RoleConfig) -> bool:
     return True
 
 
+def assign_roles(raw_jobs: list[RawJob], roles: list[RoleConfig]) -> dict[str, list[RawJob]]:
+    """Assign each raw job to at most one role with lowest (priority, sort_order, slug)."""
+    ordered_roles = sorted(roles, key=lambda r: (r.priority, r.sort_order, r.slug))
+    buckets: dict[str, list[RawJob]] = {r.slug: [] for r in roles}
+    for job in raw_jobs:
+        if not (job.title or "").strip() or not (job.url or "").strip():
+            continue
+        for role in ordered_roles:
+            if matches_role(job, role):
+                buckets[role.slug].append(job)
+                break
+    return buckets
+
+
 def detect_work_mode(job: RawJob) -> str:
     """Classify work_mode as 'remote', 'hybrid', 'onsite', or 'unknown'."""
     header = _NEGATED_REMOTE_RE.sub(" ", f"{job.location} {job.employment_type} {job.title}")
@@ -659,6 +673,7 @@ def _init_source_logs(
     role_slug: str,
     raw_jobs: list[RawJob],
     source_stats: list[dict] | None,
+    raw_counts_by_source: dict[str, int] | None = None,
 ) -> dict[str, SourceLog]:
     logs: dict[str, SourceLog] = {}
     for stat in source_stats or []:
@@ -676,9 +691,13 @@ def _init_source_logs(
             error_summary=stat.get("error") or None,
         )
 
-    raw_counts: dict[str, int] = {}
+    local_counts: dict[str, int] = {}
     for job in raw_jobs:
-        raw_counts[job.source] = raw_counts.get(job.source, 0) + 1
+        local_counts[job.source] = local_counts.get(job.source, 0) + 1
+    raw_counts: dict[str, int] = dict(raw_counts_by_source or {})
+    for src_name, cnt in local_counts.items():
+        if cnt > raw_counts.get(src_name, 0):
+            raw_counts[src_name] = cnt
     for src_name, cnt in raw_counts.items():
         if src_name not in logs:
             logs[src_name] = SourceLog(
@@ -701,9 +720,10 @@ def enrich_and_select_for_role(
     cap: int = 20,
     max_per_company: int = 2,
     source_stats: list[dict] | None = None,
+    raw_counts_by_source: dict[str, int] | None = None,
 ) -> tuple[list[EnrichedJob], dict[str, SourceLog]]:
     """Filter raw jobs by role/geo/staleness, tag Open Bot metadata, dedup, and cap per-role & per-company."""
-    logs = _init_source_logs(role.slug, raw_jobs, source_stats)
+    logs = _init_source_logs(role.slug, raw_jobs, source_stats, raw_counts_by_source)
     candidates: list[tuple[int, EnrichedJob]] = []
 
     for idx, raw in enumerate(raw_jobs):

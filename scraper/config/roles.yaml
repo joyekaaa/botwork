@@ -2,6 +2,7 @@ roles:
   - slug: "ui-ux-design"
     display_name: "UI/UX & Product Design"
     sort_order: 1
+    priority: 20
     keywords:
       - "ui/ux designer"
       - "ui ux designer"
@@ -36,6 +37,7 @@ roles:
   - slug: "business-analyst"
     display_name: "Business Analyst"
     sort_order: 2
+    priority: 20
     keywords:
       - "business analyst"
       - "it business analyst"
@@ -51,3 +53,217 @@ roles:
       - "Junior Business Analyst"
       - "IT Business Analyst"
       - "Product Analyst"
+
+  - slug: "android-engineer"
+    display_name: "Android Engineer"
+    sort_order: 3
+    priority: 10
+    keywords:
+      - "android engineer"
+      - "android developer"
+      - "kotlin android"
+      - "android mobile engineer"
+      - "android mobile developer"
+      - "android app developer"
+      - "android application developer"
+    exclude_keywords:
+      - "ios only"
+    queries:
+      - "Android Engineer"
+      - "Android Developer"
+
+  - slug: "mobile-engineer"
+    display_name: "Mobile Engineer"
+    sort_order: 4
+    priority: 20
+    keywords:
+      - "mobile engineer"
+      - "mobile developer"
+      - "mobile application developer"
+      - "mobile app developer"
+      - "mobile software engineer"
+      - "ios engineer"
+      - "ios developer"
+      - "flutter developer"
+      - "flutter engineer"
+      - "react native developer"
+      - "react native engineer"
+    exclude_keywords:
+      - "mobile game designer"
+      - "mobile ui designer"
+    queries:
+      - "Mobile Engineer"
+      - "Flutter Developer"
+      - "React Native Developer"
+      - "iOS Developer"
+
+  - slug: "devops"
+    display_name: "DevOps"
+    sort_order: 5
+    priority: 30
+    keywords:
+      - "devops"
+      - "devops engineer"
+      - "devsecops"
+      - "devsecops engineer"
+      - "site reliability engineer"
+      - "sre"
+      - "platform engineer"
+      - "cloud engineer"
+      - "infrastructure engineer"
+      - "cloud infrastructure engineer"
+      - "kubernetes engineer"
+      - "ci/cd engineer"
+      - "release engineer"
+    exclude_keywords:
+      - "sales engineer"
+      - "solutions architect"
+      - "product manager"
+    queries:
+      - "DevOps Engineer"
+      - "Site Reliability Engineer"
+      - "Cloud Engineer"
+
+  - slug: "full-stack"
+    display_name: "Full Stack"
+    sort_order: 6
+    priority: 40
+    keywords:
+      - "full stack"
+      - "full-stack"
+      - "fullstack"
+      - "full stack engineer"
+      - "full-stack engineer"
+      - "fullstack engineer"
+      - "full stack developer"
+      - "full-stack developer"
+      - "fullstack developer"
+      - "full stack web developer"
+      - "full-stack web developer"
+    exclude_keywords:
+      - "full stack designer"
+      - "full-stack designer"
+      - "full stack marketer"
+      - "full-stack marketer"
+      - "full stack recruiter"
+    queries:
+      - "Full Stack Developer"
+      - "Full Stack Engineer"
+
+  - slug: "front-end"
+    display_name: "Front End"
+    sort_order: 7
+    priority: 50
+    keywords:
+      - "front end"
+      - "front-end"
+      - "frontend"
+      - "front end engineer"
+      - "front-end engineer"
+      - "frontend engineer"
+      - "front end developer"
+      - "front-end developer"
+      - "frontend developer"
+      - "react developer"
+      - "react engineer"
+      - "vue developer"
+      - "vuejs developer"
+      - "angular developer"
+      - "next.js developer"
+      - "nextjs developer"
+      - "ui engineer"
+      - "ui developer"
+    exclude_keywords:
+      - "front desk"
+      - "front office"
+      - "ui designer"
+      - "ui/ux designer"
+    queries:
+      - "Frontend Developer"
+      - "Frontend Engineer"
+      - "React Developer"
+
+  - slug: "back-end"
+    display_name: "Back End"
+    sort_order: 8
+    priority: 50
+    keywords:
+      - "back end"
+      - "back-end"
+      - "backend"
+      - "back end engineer"
+      - "back-end engineer"
+      - "backend engineer"
+      - "back end developer"
+      - "back-end developer"
+      - "backend developer"
+      - "golang developer"
+      - "golang engineer"
+      - "go developer"
+      - "node.js developer"
+      - "nodejs developer"
+      - "java developer"
+      - "java engineer"
+      - "python developer"
+      - "python backend"
+      - "php developer"
+      - "laravel developer"
+      - "ruby on rails developer"
+      - "rails developer"
+      - "api engineer"
+      - "rust developer"
+      - ".net developer"
+      - "dotnet developer"
+      - "spring boot developer"
+    exclude_keywords:
+      - "back office"
+      - "data scientist"
+      - "data analyst"
+      - "machine learning"
+    queries:
+      - "Backend Developer"
+      - "Backend Engineer"
+      - "Golang Developer"
+
+  - slug: "web-dev"
+    display_name: "Web Developer"
+    sort_order: 9
+    priority: 60
+    keywords:
+      - "web developer"
+      - "web engineer"
+      - "web application developer"
+      - "web programmer"
+      - "wordpress developer"
+      - "shopify developer"
+      - "webflow developer"
+      - "cms developer"
+    exclude_keywords:
+      - "web designer"
+      - "web analyst"
+    queries:
+      - "Web Developer"
+      - "Web Engineer"
+
+  - slug: "programmer"
+    display_name: "Programmer"
+    sort_order: 10
+    priority: 90
+    keywords:
+      - "programmer"
+      - "software developer"
+      - "software engineer"
+    exclude_keywords:
+      - "engineering manager"
+      - "qa engineer"
+      - "test engineer"
+      - "sales engineer"
+      - "support engineer"
+      - "data engineer"
+      - "security engineer"
+      - "embedded software engineer"
+      - "firmware engineer"
+    queries:
+      - "Programmer"
+      - "Software Engineer"
+      - "Software Developer"

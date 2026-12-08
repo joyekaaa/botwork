@@ -2,6 +2,7 @@ import type {
   EmploymentType,
   ExpBucket,
   JobRow,
+  RoleProposalRow,
   RoleRow,
   Seniority,
   SourceLogRow,
@@ -157,17 +158,230 @@ function appendInFilter(
   return true;
 }
 
+const ROLE_COLUMNS =
+  "slug, display_name, keywords_json, exclude_keywords_json, queries_json, is_active, sort_order, priority";
+
 /** List active roles ordered for UI select menus. */
 export async function getActiveRoles(db: D1Database): Promise<RoleRow[]> {
   const res = await db
     .prepare(
-      `SELECT slug, display_name, keywords_json, exclude_keywords_json, queries_json, is_active, sort_order
+      `SELECT ${ROLE_COLUMNS}
        FROM roles
        WHERE is_active = 1
        ORDER BY sort_order ASC, slug ASC`,
     )
     .all<RoleRow>();
   return res.results;
+}
+
+/** List all roles (active and inactive) ordered by priority, sort_order, slug. */
+export async function getAllRoles(db: D1Database): Promise<RoleRow[]> {
+  const res = await db
+    .prepare(
+      `SELECT ${ROLE_COLUMNS}
+       FROM roles
+       ORDER BY priority ASC, sort_order ASC, slug ASC`,
+    )
+    .all<RoleRow>();
+  return res.results;
+}
+
+/** List pending role proposals newest first. */
+export async function getPendingRoleProposals(
+  db: D1Database,
+  limit = 100,
+): Promise<RoleProposalRow[]> {
+  const safeLimit = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.floor(limit)));
+  const res = await db
+    .prepare(
+      `SELECT id, slug, display_name, keywords_json, queries_json, notes, status,
+              market_check_json, submitted_by_discord_id, guild_id,
+              reviewed_by_discord_id, reviewed_at, created_at
+       FROM role_proposals
+       WHERE status = 'pending'
+       ORDER BY created_at DESC, id ASC
+       LIMIT ?`,
+    )
+    .bind(safeLimit)
+    .all<RoleProposalRow>();
+  return res.results;
+}
+
+/** Count how many pending role proposals a user currently has. */
+export async function countUserPendingRoleProposals(
+  db: D1Database,
+  userId: string,
+): Promise<number> {
+  const cnt = await db
+    .prepare("SELECT COUNT(*) AS cnt FROM role_proposals WHERE submitted_by_discord_id = ? AND status = 'pending'")
+    .bind(userId)
+    .first<number>("cnt");
+  return Number(cnt ?? 0);
+}
+
+/** Atomically approve a pending role proposal and activate it in `roles`. */
+export async function approveRoleProposalById(
+  db: D1Database,
+  proposalId: string,
+  reviewerId: string,
+  defaultPriority = 55,
+): Promise<
+  | { outcome: "not_found" }
+  | { outcome: "already_reviewed"; proposal: RoleProposalRow }
+  | { outcome: "slug_exists"; proposal: RoleProposalRow }
+  | { outcome: "approved"; proposal: RoleProposalRow }
+> {
+  const proposal = await db
+    .prepare("SELECT * FROM role_proposals WHERE id = ? LIMIT 1")
+    .bind(proposalId)
+    .first<RoleProposalRow>();
+  if (!proposal) {
+    return { outcome: "not_found" };
+  }
+  if (proposal.status !== "pending") {
+    return { outcome: "already_reviewed", proposal };
+  }
+
+  const existingRole = await db
+    .prepare("SELECT 1 AS found FROM roles WHERE slug = ? LIMIT 1")
+    .bind(proposal.slug)
+    .first<{ found: number }>();
+  if (existingRole) {
+    return { outcome: "slug_exists", proposal };
+  }
+
+  const now = nowUtcIso();
+  try {
+    const [insertRes, updateRes] = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO roles (
+             slug, display_name, keywords_json, exclude_keywords_json, queries_json,
+             is_active, sort_order, priority
+           )
+           SELECT rp.slug, rp.display_name, rp.keywords_json, '[]', rp.queries_json,
+                  1, COALESCE((SELECT MAX(sort_order) FROM roles), 0) + 1, ?
+           FROM role_proposals rp
+           WHERE rp.id = ? AND rp.status = 'pending'`,
+        )
+        .bind(defaultPriority, proposalId),
+      db
+        .prepare(
+          `UPDATE role_proposals
+           SET status = 'approved', reviewed_by_discord_id = ?, reviewed_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .bind(reviewerId, now, proposalId),
+    ]);
+
+    if ((updateRes?.meta.changes ?? 0) === 0 || (insertRes?.meta.changes ?? 0) === 0) {
+      const fresh = await db
+        .prepare("SELECT * FROM role_proposals WHERE id = ? LIMIT 1")
+        .bind(proposalId)
+        .first<RoleProposalRow>();
+      return { outcome: "already_reviewed", proposal: fresh ?? proposal };
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/UNIQUE/i.test(msg)) {
+      return { outcome: "slug_exists", proposal };
+    }
+    throw err;
+  }
+
+  return {
+    outcome: "approved",
+    proposal: {
+      ...proposal,
+      status: "approved",
+      reviewed_by_discord_id: reviewerId,
+      reviewed_at: now,
+    },
+  };
+}
+
+/** Reject a pending role proposal idempotently. */
+export async function rejectRoleProposalById(
+  db: D1Database,
+  proposalId: string,
+  reviewerId: string,
+): Promise<
+  | { outcome: "not_found" }
+  | { outcome: "already_reviewed"; proposal: RoleProposalRow }
+  | { outcome: "rejected"; proposal: RoleProposalRow }
+> {
+  const now = nowUtcIso();
+  const res = await db
+    .prepare(
+      `UPDATE role_proposals
+       SET status = 'rejected', reviewed_by_discord_id = ?, reviewed_at = ?
+       WHERE id = ? AND status = 'pending'`,
+    )
+    .bind(reviewerId, now, proposalId)
+    .run();
+
+  const row = await db
+    .prepare("SELECT * FROM role_proposals WHERE id = ? LIMIT 1")
+    .bind(proposalId)
+    .first<RoleProposalRow>();
+  if (!row) {
+    return { outcome: "not_found" };
+  }
+  if ((res.meta.changes ?? 0) === 0) {
+    return { outcome: "already_reviewed", proposal: row };
+  }
+  return { outcome: "rejected", proposal: row };
+}
+
+/** Update numeric priority of an existing role. */
+export async function updateRolePriority(
+  db: D1Database,
+  slug: string,
+  priority: number,
+): Promise<boolean> {
+  const res = await db
+    .prepare("UPDATE roles SET priority = ? WHERE slug = ?")
+    .bind(Math.floor(priority), slug)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+/** Toggle a role's is_active flag while guarding the 25-option Discord select menu limit. */
+export async function toggleRoleActive(
+  db: D1Database,
+  slug: string,
+): Promise<
+  | { outcome: "not_found" }
+  | { outcome: "limit_reached" }
+  | { outcome: "updated"; role: RoleRow }
+> {
+  const existing = await db
+    .prepare(`SELECT ${ROLE_COLUMNS} FROM roles WHERE slug = ? LIMIT 1`)
+    .bind(slug)
+    .first<RoleRow>();
+  if (!existing) {
+    return { outcome: "not_found" };
+  }
+
+  const nextActive = existing.is_active === 1 ? 0 : 1;
+  if (nextActive === 1) {
+    const activeCount = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM roles WHERE is_active = 1")
+      .first<number>("cnt");
+    if (Number(activeCount ?? 0) >= 25) {
+      return { outcome: "limit_reached" };
+    }
+  }
+
+  await db
+    .prepare("UPDATE roles SET is_active = ? WHERE slug = ?")
+    .bind(nextActive, slug)
+    .run();
+
+  return {
+    outcome: "updated",
+    role: { ...existing, is_active: nextActive },
+  };
 }
 
 /** Fetch a user's persisted filter state or initialize defaults for `defaultRoleSlug`. */

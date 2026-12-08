@@ -1,8 +1,16 @@
 import {
+  DEFAULT_PROPOSAL_PRIORITY,
+  MAX_ACTIVE_ROLES,
+  formatMarketCheckSummary,
+  type MarketCheckResult,
+} from "../api/role-validator";
+import {
+  approveRoleProposalById,
   getActiveRoles,
   getOrInitFilterState,
   getUserBookmarks,
   queryFilteredJobs,
+  rejectRoleProposalById,
   saveFilterState,
   toggleBookmark,
 } from "../db/queries";
@@ -32,12 +40,14 @@ import {
   sendJobsToUserDm,
   upsertSeenFingerprintsForJob,
 } from "./commands";
+import { sendDirectMessage } from "./rest";
 import {
   ACCENT_COLOR,
   DiscordResponseType,
   EPHEMERAL_FLAG,
   buildAdminApprovalCard,
   buildManualUploadModal,
+  buildRoleProposalApprovalCard,
   truncateText,
   type DiscordActionRow,
   type DiscordInteraction,
@@ -192,10 +202,24 @@ async function handleFilterInteraction(
   return null;
 }
 
+function formatStoredMarketSummary(rawJson: string): string {
+  try {
+    const parsed = JSON.parse(rawJson) as Partial<MarketCheckResult>;
+    if (Array.isArray(parsed.sources) && typeof parsed.verified === "boolean") {
+      return formatMarketCheckSummary(parsed as MarketCheckResult);
+    }
+  } catch {
+    // Ignore malformed legacy metadata
+  }
+  return "-";
+}
+
 async function handleAdminModerationButton(
   customId: string,
   env: Env,
   userId: string,
+  ctx: ExecutionContext,
+  fetchFn: typeof fetch,
 ): Promise<DiscordInteractionResponse | null> {
   if (!customId.startsWith("adm_")) {
     return null;
@@ -203,6 +227,113 @@ async function handleAdminModerationButton(
 
   if (!isOwner(userId, env)) {
     return ephemeralTextResponse("Hanya owner bot yang dapat melakukan moderasi.");
+  }
+
+  if (customId.startsWith("adm_approve_role:") || customId.startsWith("adm_reject_role:")) {
+    const isApprove = customId.startsWith("adm_approve_role:");
+    const proposalId = customId.slice(
+      isApprove ? "adm_approve_role:".length : "adm_reject_role:".length,
+    );
+    if (!proposalId) {
+      return ephemeralTextResponse("ID usulan role tidak valid.");
+    }
+
+    if (isApprove) {
+      const activeCount = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM roles WHERE is_active = 1",
+      ).first<number>("cnt");
+      if (Number(activeCount ?? 0) >= MAX_ACTIVE_ROLES) {
+        return ephemeralTextResponse(
+          `Tidak dapat menyetujui role: batas maksimal ${MAX_ACTIVE_ROLES} role aktif tercapai.`,
+        );
+      }
+
+      const res = await approveRoleProposalById(
+        env.DB,
+        proposalId,
+        userId,
+        DEFAULT_PROPOSAL_PRIORITY,
+      );
+      if (res.outcome === "not_found") {
+        return ephemeralTextResponse(`Usulan role ${proposalId} tidak ditemukan.`);
+      }
+      if (res.outcome === "slug_exists") {
+        return ephemeralTextResponse(
+          `Role \`${res.proposal.slug}\` sudah terdaftar di database.`,
+        );
+      }
+
+      if (res.outcome === "approved") {
+        ctx.waitUntil(
+          sendDirectMessage(
+            env,
+            res.proposal.submitted_by_discord_id,
+            {
+              embeds: [
+                {
+                  title: "Usulan Role Disetujui",
+                  description: `Usulan role **${res.proposal.display_name}** (\`${res.proposal.slug}\`) telah disetujui dan sekarang aktif di /loker. Lowongan baru untuk role ini akan terisi pada run harian berikutnya.`,
+                  color: ACCENT_COLOR,
+                },
+              ],
+            },
+            fetchFn,
+          ).catch(() => {}),
+        );
+      }
+
+      const decisionText =
+        res.outcome === "approved"
+          ? `Role disetujui oleh Owner (prioritas ${DEFAULT_PROPOSAL_PRIORITY}).`
+          : `Usulan sudah diproses sebelumnya (status: ${res.proposal.status}).`;
+
+      return {
+        type: DiscordResponseType.UPDATE_MESSAGE,
+        data: buildRoleProposalApprovalCard({
+          proposal: res.proposal,
+          marketSummary: formatStoredMarketSummary(res.proposal.market_check_json),
+          decisionText,
+        }),
+      };
+    }
+
+    const res = await rejectRoleProposalById(env.DB, proposalId, userId);
+    if (res.outcome === "not_found") {
+      return ephemeralTextResponse(`Usulan role ${proposalId} tidak ditemukan.`);
+    }
+
+    if (res.outcome === "rejected") {
+      ctx.waitUntil(
+        sendDirectMessage(
+          env,
+          res.proposal.submitted_by_discord_id,
+          {
+            embeds: [
+              {
+                title: "Usulan Role Ditolak",
+                description: `Usulan role **${res.proposal.display_name}** (\`${res.proposal.slug}\`) belum disetujui oleh Admin.`,
+                color: ACCENT_COLOR,
+              },
+            ],
+          },
+          fetchFn,
+        ).catch(() => {}),
+      );
+    }
+
+    const decisionText =
+      res.outcome === "rejected"
+        ? "Usulan role ditolak oleh Owner."
+        : `Usulan sudah diproses sebelumnya (status: ${res.proposal.status}).`;
+
+    return {
+      type: DiscordResponseType.UPDATE_MESSAGE,
+      data: buildRoleProposalApprovalCard({
+        proposal: res.proposal,
+        marketSummary: formatStoredMarketSummary(res.proposal.market_check_json),
+        decisionText,
+      }),
+    };
   }
 
   if (customId.startsWith("adm_activate_source:")) {
@@ -311,7 +442,7 @@ async function handleAdminModerationButton(
 export async function handleMessageComponent(
   interaction: DiscordInteraction,
   env: Env,
-  _ctx: ExecutionContext,
+  ctx: ExecutionContext,
   fetchFn: typeof fetch = fetch,
 ): Promise<DiscordInteractionResponse> {
   const customId = interaction.data?.custom_id ?? "";
@@ -320,7 +451,7 @@ export async function handleMessageComponent(
   const filterResponse = await handleFilterInteraction(customId, interaction, env.DB, userId);
   if (filterResponse) return filterResponse;
 
-  const adminResponse = await handleAdminModerationButton(customId, env, userId);
+  const adminResponse = await handleAdminModerationButton(customId, env, userId, ctx, fetchFn);
   if (adminResponse) return adminResponse;
 
   if (customId.startsWith("view_jobs:")) {

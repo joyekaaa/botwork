@@ -4,7 +4,9 @@ Ubiquitous language used across `worker/`, `scraper/`, D1 schema, and Discord UI
 
 | Term | Definition |
 |---|---|
-| **Role (`roles.slug`)** | Target job category (e.g., `ui-ux-design`, `business-analyst`) with matching/exclusion keywords and discovery search queries. |
+| **Role (`roles.slug`)** | Target job category (e.g., `ui-ux-design`, `full-stack`, `programmer`) with matching/exclusion keywords, priority, and discovery search queries. |
+| **Role Priority (`roles.priority`)** | Explicit specificity integer on `roles` (smaller = more specific; tie-break `sort_order`, `slug`). Each discovered job is assigned to at most one highest-priority matching role. |
+| **Role Proposal (`role_proposals`)** | Community role request via `/ajukan-role` stored with market check telemetry while `status = 'pending'`, promoted atomically to `roles` (default priority `55`) upon Owner approval. |
 | **Source (`sources_registry`)** | Configured job feed or ATS board (`adapter` + `slug_or_key`), classified as Tier 1 (cloud-safe) or Tier 2 (cloud-block-prone). |
 | **Tier 1 Source** | Public ATS APIs (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Workday), remote APIs, `idnremote.com`, `gsheet_directory`, and static HTML boards safe to run from GitHub Actions. |
 | **Tier 2 Source** | Sources prone to cloud-IP blocking (`jobspy:linkedin`, `jobspy:indeed`, `jobspy:seek`, `glints`, `dealls`); run best-effort in cloud and retried via Local Catch-Up if blocked. |
