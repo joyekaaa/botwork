@@ -283,7 +283,12 @@ async function queryPublicMarketSource(
     return { source, ok: false, checked: 0, matches: 0, error: "Invalid JSON" };
   }
 
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    Array.isArray(parsed) ||
+    !Array.isArray((parsed as Record<string, unknown>).jobs)
+  ) {
     return { source, ok: false, checked: 0, matches: 0, error: "Unexpected response shape" };
   }
 

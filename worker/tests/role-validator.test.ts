@@ -228,5 +228,18 @@ describe("role-validator (Stage 1 static & Stage 2 market check)", () => {
     expect(unverifiedRes.verified).toBe(false);
     expect(unverifiedRes.totalMatches).toBe(0);
     expect(formatMarketCheckSummary(unverifiedRes).toLowerCase()).toContain("tidak terverifikasi");
+
+    // HTTP 200 JSON lacking a `jobs` array (e.g. {"error": "rate limited"}) must also count as ok: false (unverified)
+    const rateLimitedJsonFetch = vi.fn(async () =>
+      Response.json({ error: "rate limited" }, { status: 200 }),
+    );
+    const rateLimitedRes = await checkRoleMarketAvailability(
+      "Data Engineer",
+      ["data engineer"],
+      rateLimitedJsonFetch as unknown as typeof fetch,
+    );
+    expect(rateLimitedRes.passed).toBe(true);
+    expect(rateLimitedRes.verified).toBe(false);
+    expect(rateLimitedRes.sources.every((s) => s.ok === false)).toBe(true);
   });
 });
